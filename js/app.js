@@ -1,12 +1,14 @@
-import { CATS, CAT_NAME, PACKS } from './data.js';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
-import { HostNet, ClientNet, cryptoOk } from './net.js';
+import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=15';
+import { cardInfo } from './info.js?v=15';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js?v=15';
+import { HostNet, ClientNet, cryptoOk } from './net.js?v=15';
 
 const $ = s => document.querySelector(s);
+const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div class="hint">${esc(i.hint)}</div>` : ''; };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '13';
+const VERSION = '15';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -22,15 +24,18 @@ const normCode = c => Array.from(String(c || '').trim().toUpperCase(), ch => LAT
 function genCode() { const a = 'АБВГДЕЖИКЛМНПРСТУФХЦЧШЭЮЯ'; return Array.from({ length: 4 }, () => a[Math.floor(Math.random() * a.length)]).join(''); }
 const online = () => Object.fromEntries([...keyToPid.values()].map(id => [id, true]));
 
-function hostStart(name, hostPlays, restore) {
-  if (restore) st = restore;
+function hostStart(name, hostPlays, restore, test) {
+  if (restore) { st = restore; resume(st); if (typeof st.threat === 'string') st.threat = THREATS.find(t => t.text === st.threat) || null; }
   else {
     const code = genCode();
     st = createState(code, 'h' + Math.random().toString(36).slice(2, 8), name, hostPlays);
+    if (test) { st.test = true; for (let i = 0; i < 5; i++) addBot(); }
   }
   const me = st.players.find(p => p.id === st.hostId);
   session = { role: 'host', code: st.code, id: me.id, name: me.name };
   saveSession();
+  viewAs = null;
+  if (st.test) { net = { send() { }, drop() { }, destroy() { }, brokers: () => [] }; status = 'online'; return broadcast(); }
   net = new HostNet(st.code, {
     epoch: st.epoch || 0,
     onMoved: () => { if (!st) return; toast('Роль ведущего передана другому игроку — вы вернулись как игрок'); becomeClient(st.players.find(p => p.id === st.hostId), st.epoch); },
@@ -96,8 +101,50 @@ function becomeHost(s) {
   toast('Теперь вы ведущий');
 }
 
+// ---------- тестовый режим: одна вкладка, боты, просмотр глазами любого игрока ----------
+const BOTS = ['Анна', 'Борис', 'Вера', 'Глеб', 'Дина', 'Егор', 'Жанна', 'Захар', 'Ирина', 'Кирилл', 'Лиза', 'Марк', 'Нина', 'Олег', 'Полина'];
+let viewAs = null, botsAuto = true, botT = null;
+function addBot() {
+  if (st.players.length >= MAX_PLAYERS) return toast('Комната заполнена');
+  const used = new Set(st.players.map(p => p.name));
+  addPlayer(st, BOTS.find(n => !used.has(n)) || 'Бот ' + st.players.length);
+}
+function botAct() {
+  botT = null;
+  if (!st?.test || !botsAuto || st.paused) return;
+  const me = viewAs || st.hostId;
+  const bot = id => id !== me;
+  const P = id => st.players.find(p => p.id === id);
+  const pickOf = a => a[Math.floor(Math.random() * a.length)];
+  let pid = null, a = null;
+  if (st.phase === 'game' && (st.stage === 'reveal' || st.stage === 'justify')) {
+    const cur = st.order[st.speaker];
+    if (cur && bot(cur)) {
+      pid = cur;
+      const p = P(cur), hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]);
+      if (st.stage === 'reveal' && (st.turnReveals || 0) < turnQuota(st, p)) a = { type: 'reveal', cat: st.round === 1 && !p.revealed.prof ? 'prof' : pickOf(hidden) };
+      else a = { type: 'endTurn' };
+    }
+  } else if (st.phase === 'game' && st.stage === 'vote') {
+    const p = st.players.find(p => bot(p.id) && p.alive && !st.vote.votes[p.id] && !st.flags.blocked[p.id] && st.vote.candidates.some(c => c !== p.id));
+    if (p) { pid = p.id; a = { type: 'vote', target: pickOf(st.vote.candidates.filter(c => c !== p.id)) }; }
+  }
+  if (!a) return;
+  try { handle(st, pid, a); } catch (e) { console.warn('бот', e.message); return; }
+  broadcast();
+}
+
 function broadcast() {
   store.setItem(HKEY, JSON.stringify(st));
+  if (st.test) {
+    if (viewAs && !st.players.some(p => p.id === viewAs)) viewAs = null;
+    const prev = view;
+    view = viewFor(st, viewAs || st.hostId, Object.fromEntries(st.players.map(p => [p.id, true])));
+    offset = 0;
+    if (prev?.me === view.me) notify(prev, view);
+    if (botsAuto && !botT) botT = setTimeout(botAct, 900);
+    return render();
+  }
   const on = online();
   const [dk, dpid] = pickDeputy();
   if (dk !== deputyKey) { deputyKey = dk; sendSnap(); } else if (!snapT) snapT = setTimeout(sendSnap, 3000);
@@ -144,7 +191,7 @@ function clientStart(code, name) {
 
 function dispatch(a) {
   if (session.role === 'host') {
-    try { handle(st, st.hostId, a); } catch (e) { toast(e.user ? e.message : 'Ошибка'); if (!e.user) console.error(e); }
+    try { handle(st, viewAs || st.hostId, a); } catch (e) { toast(e.user ? e.message : 'Ошибка'); if (!e.user) console.error(e); }
     broadcast();
   } else net.send({ t: 'act', a });
 }
@@ -152,7 +199,7 @@ function dispatch(a) {
 function saveSession() { store.setItem(SKEY, JSON.stringify(session)); }
 function leave(keepName) {
   const name = session?.name;
-  net?.destroy(); net = null; view = null; st = null; keyToPid.clear();
+  net?.destroy(); net = null; view = null; st = null; keyToPid.clear(); viewAs = null;
   if (session?.role === 'host') store.removeItem(HKEY);
   store.removeItem(RKEY); rescue = null;
   session = keepName ? { name } : { name };
@@ -227,7 +274,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('online', () => net?.wake?.());
 // ведущий случайно закрывает вкладку — браузер переспросит
-window.addEventListener('beforeunload', e => { if (session?.role === 'host' && net && view && view.phase === 'game') { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if (session?.role === 'host' && net && view && view.phase === 'game' && !st?.test) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- UI-утилиты ----------
 let toastT;
@@ -258,7 +305,17 @@ function timerTxt() {
   const s = Math.max(0, Math.round((view.paused && view.pausedLeft != null ? view.pausedLeft : view.timerEnd - (Date.now() + offset)) / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-setInterval(() => { checkHurry(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
+// ведущий: время речи вышло — ход завершается сам
+let timeUpKey = '';
+function checkTimeUp() {
+  if (session?.role !== 'host' || !st || st.phase !== 'game' || st.paused || !st.timerEnd || !(st.stage === 'reveal' || st.stage === 'justify')) return;
+  const key = `${st.round}-${st.stage}-${st.speaker}-${st.timerEnd}`;
+  if (Date.now() < st.timerEnd || timeUpKey === key) return;
+  timeUpKey = key;
+  try { handle(st, st.hostId, { type: 'timeUp' }); } catch (e) { console.warn(e.message); return; }
+  broadcast();
+}
+setInterval(() => { checkHurry(); checkTimeUp(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
 
 // ---------- экраны ----------
 const AVA = ['#e57373', '#ef9a50', '#9b87e0', '#5fb85a', '#3fb0bd', '#4f95dd', '#de6fa6'];
@@ -289,8 +346,8 @@ function render() {
   const ae = document.activeElement, chatSel = ae?.id === 'chatIn' ? [ae.selectionStart, ae.selectionEnd] : null;
   if (!net) root.innerHTML = homeScreen();
   else if (!view) root.innerHTML = `${header()}${waitScreen()}`;
-  else if (view.phase === 'lobby') root.innerHTML = header() + alertBar() + lobbyScreen();
-  else root.innerHTML = header() + alertBar() + gameScreen();
+  else if (view.phase === 'lobby') root.innerHTML = header() + testBar() + alertBar() + lobbyScreen();
+  else root.innerHTML = header() + testBar() + alertBar() + gameScreen();
   if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
   else window.scrollTo(0, scroll);
   const ci = chatSel && $('#chatIn');
@@ -335,6 +392,13 @@ function diagCard() {
     ${hint ? `<p class="small hint">${hint}</p>` : ''}</div>`;
 }
 
+function testBar() {
+  if (!st?.test) return '';
+  return `<div class="testbar"><label>👁 Смотреть как <select id="tAs">${st.players.map(p => `<option value="${p.id}"${p.id === (viewAs || st.hostId) ? ' selected' : ''}>${esc(p.name)}${p.id === st.hostId ? ' (ведущий)' : ''}</option>`).join('')}</select></label>
+    <label><input type="checkbox" id="tAuto" ${botsAuto ? 'checked' : ''}> Боты ходят сами</label>
+    ${st.phase === 'lobby' ? '<button class="btn sm ghost" data-act="addBot">+ бот</button>' : '<button class="btn sm ghost" data-act="botStep">Ход бота</button>'}</div>`;
+}
+
 function waitScreen() {
   return `<main class="chat"><div class="sys">${esc(statusText())}</div>${diagCard()}
     <button class="btn ghost" data-act="cancel">Отменить</button></main>`;
@@ -356,7 +420,7 @@ function homeScreen() {
     <div class="group act"><div class="ah"><b>Новая игра</b><span class="muted small">Вы станете ведущим</span></div>
       <button class="btn${room ? ' ghost' : ''}" data-act="create">Создать комнату</button>
       <label class="row small muted"><input type="checkbox" id="spect"> Только веду игру, без своих карт</label></div>
-    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <button class="lnk" data-act="theme">Тема: ${THEME_NAME[theme]}</button> · <span class="muted">версия ${VERSION}</span></p>
+    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <button class="lnk" data-act="test">Тестовый режим</button> · <button class="lnk" data-act="theme">Тема: ${THEME_NAME[theme]}</button> · <span class="muted">версия ${VERSION}</span></p>
   </div>`;
 }
 
@@ -394,9 +458,18 @@ function lobbyScreen() {
       <label class="row"><input type="checkbox" id="hp" ${view.hostPlays ? 'checked' : ''}> Ведущий тоже играет</label>
       <button class="btn ghost" data-act="saveSettings">Сохранить</button>
       <button class="btn" data-act="start" ${n < MIN_PLAYERS ? 'disabled' : ''}>Начать игру</button>
-      <p class="muted small">Рекомендуется 4–16 игроков.</p>
+      <p class="muted small">Рекомендуется 4–16 игроков. ${TOTAL_ROUNDS} раунда, за ход — ${REVEALS_PER_ROUND} карты.</p>
+      ${n >= MIN_PLAYERS ? scheduleTable(n) : ''}
     </div>` : `<div class="sys">Ждём, пока ведущий начнёт игру…</div>`}
   </main>`;
+}
+
+// изгнания по раундам для текущего числа игроков
+function scheduleTable(n) {
+  const s = makeSchedule(n), kicks = s.reduce((a, b) => a + b, 0);
+  return `<table class="sched small"><tr><th>Раунд</th>${s.map((_, i) => `<td>${i + 1}</td>`).join('')}</tr>
+    <tr><th>Изгоняем</th>${s.map(k => `<td>${k || '—'}</td>`).join('')}</tr></table>
+    <p class="muted small">При ${n} игроках в убежище попадут ${n - kicks}.</p>`;
 }
 
 function stageLine() {
@@ -417,26 +490,19 @@ function stageLine() {
 
 // ---------- финал ----------
 function finalPanel() {
-  const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), vd = v.verdict;
+  const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), rp = v.report;
   const card = p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
-    <div class="cs">${esc(p.cards.prof || '')}</div>
-    <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}</span></li>`).join('')}</ul></div></li>`;
-  let verdict = '';
-  if (vd) {
-    const n = vd.yes + vd.no, res = vd.yes > vd.no ? ['ok', 'Команда справится!'] : vd.yes < vd.no ? ['bad', 'Команда не справится'] : ['', 'Мнения разделились'];
-    verdict = vd.closed
-      ? `<div class="verdict ${res[0]}">${res[1]}<small>${vd.yes} за · ${vd.no} против</small></div>
-        <details class="small"><summary>Кто как голосовал</summary>${Object.entries(vd.votes).map(([id, x]) => `${esc(P(id)?.name)} — ${x === 'yes' ? '✅ справятся' : '❌ не справятся'}`).join('<br>')}</details>`
-      : `<p class="small">Справится ли эта команда с испытанием? Голосуют все, и изгнанные тоже.</p>
-        ${players().some(p => p.id === v.me) ? `<div class="grid"><button class="btn ${vd.mine === 'yes' ? '' : 'ghost'}" data-act="verdict" data-v="yes">✅ Справятся</button><button class="btn ${vd.mine === 'no' ? '' : 'ghost'}" data-act="verdict" data-v="no">❌ Не справятся</button></div>` : ''}
-        <div class="meter"><i style="width:${vd.total ? n / vd.total * 100 : 0}%"></i></div><p class="muted small">Проголосовали ${n} из ${vd.total}. Итог откроется, когда проголосуют все${h ? ' или когда вы его подведёте' : ''}.</p>
-        ${h ? `<button class="btn ghost" data-act="closeVerdict" ${n ? '' : 'disabled'}>Подвести итог сейчас</button>` : ''}`;
-  }
+    <div class="cs">${esc(p.cards.prof || '')}${hint('prof', p.cards.prof)}</div>
+    <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}${hint(c.key, p.cards[c.key])}</span></li>`).join('')}</ul></div></li>`;
+  const cls = { revived: 'ok', norod: '', losses: '', dead: 'bad' }, ico = { true: '✅', false: '❌', null: '⚠️' };
+  const report = rp ? `<div class="card hl"><div class="verdict ${cls[rp.outcome]}">${esc(rp.title)}<small>расчёт по картам выживших и бункера${rp.years ? ` · ${esc(v.catastrophe?.stay || '')} под землёй` : ''}</small></div>
+      <ul class="reasons small">${rp.reasons.map(r => `<li>${ico[r.ok]} ${esc(r.text)}</li>`).join('')}</ul></div>` : '';
   return `<div class="card final hero2"><div class="muted small">${esc(v.catastrophe?.title || '')}</div><h3>В убежище попали ${surv.length} из ${v.startCount || players().length}</h3>
       <p class="small muted">Все карты теперь открыты.</p></div>
+    ${report}
     <ul class="chats group final-list">${surv.map(card).join('')}</ul>
     ${out.length ? `<div class="cap">Не попали</div><div class="group small">${out.map(p => `<span class="outp">${ava(p.name, p.id, 'xs')}${esc(p.name)} <span class="muted">— ${esc(p.cards.prof || '')}</span></span>`).join('')}</div>` : ''}
-    ${v.threat ? `<div class="cap">Испытание в убежище</div><div class="card hl"><p><b>${esc(v.threat)}</b></p>${verdict}</div>` : ''}
+    ${v.threat ? `<div class="cap">Испытание в убежище</div><div class="card"><p><b>${esc(v.threat.text)}</b></p></div>` : ''}
     ${h ? '<button class="btn" data-act="lobby">Новая партия</button>' : ''}`;
 }
 
@@ -469,13 +535,13 @@ function actionPanel() {
   let g = '';
   if (v.stage === 'reveal') {
     if (myTurn) {
-      const first = v.round === 1 && !m.revealed.prof;
-      const hidden = CATS.filter(c => !m.revealed[c.key] && (!first || c.key === 'prof'));
+      const first = v.round === 1 && !m.revealed.prof, need = turnQuota(v, m), done = v.turnReveals >= need;
+      const hidden = done ? [] : CATS.filter(c => !m.revealed[c.key] && (!first || c.key === 'prof'));
       g = `<div class="card hl guide"><div class="gt">Ваш ход</div>
-        <ol class="steps"><li class="${v.turnRevealed ? 'done' : ''}">Раскройте ${first ? '<b>профессию</b>' : 'карту (можно несколько)'}:</li></ol>
-        <div class="chips">${hidden.map(c => `<button class="chip" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}</button>`).join('') || '<span class="muted small">Всё раскрыто</span>'}</div>
+        <ol class="steps"><li class="${done ? 'done' : ''}">Раскройте ${need === 1 ? '1 карту' : `${need} карты`} (${Math.min(v.turnReveals, need)}/${need})${first ? ' — первой <b>профессию</b>' : ''}:</li></ol>
+        <div class="chips">${hidden.map(c => `<button class="chip" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</button>`).join('') || `<span class="muted small">${done ? 'Готово' : 'Всё раскрыто'}</span>`}</div>
         <ol class="steps" start="2"><li>Расскажите, чем вы полезны в убежище.</li><li>Нажмите «Я закончил».</li></ol>
-        <button class="btn" data-act="endTurn" ${v.turnRevealed ? '' : 'disabled'}>Я закончил</button></div>`;
+        <button class="btn" data-act="endTurn" ${done ? '' : 'disabled'}>Я закончил</button></div>`;
     } else {
       const pos = v.order.indexOf(v.me) - v.speaker;
       g = `<div class="card guide"><div class="gt">Говорит ${esc(sp?.name)}</div>
@@ -537,14 +603,16 @@ function gameScreen() {
 }
 
 function meTab() {
-  const m = me();
-  const status = !m.alive ? '<div class="sys">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
+  const m = me(), v = view;
+  const turn = m.alive && v.phase === 'game' && v.stage === 'reveal' && v.order[v.speaker] === v.me && v.turnReveals < turnQuota(v, m);
+  const can = k => turn && (v.round !== 1 || m.revealed.prof || k === 'prof');
+  const status = !m.alive ?'<div class="sys">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
   const fl = [m.flags.immune && 'защищены от голосов', m.flags.double && 'двойной голос', m.flags.blocked && 'без голоса'].filter(Boolean);
   return `${status}${fl.length ? `<div class="card small">В этом раунде: ${fl.join(', ')}</div>` : ''}
     <div class="cap">Ваши карты</div>
     <ul class="cards group">${CATS.map(c => `<li class="${m.revealed[c.key] ? 'open' : ''}">
-      <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}</div>
-      ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (m.alive && view.phase === 'game' ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
+      <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</div>
+      ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (can(c.key) ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
     </li>`).join('')}</ul>
     <div class="cap">Спецусловия</div>
     ${m.specials.map(s => `<div class="card special ${s.used ? 'used' : ''}"><b>${esc(s.title)}</b><p>${esc(s.text)}</p>
@@ -565,7 +633,7 @@ function playersTab() {
       ${view.vote && view.vote.voted.includes(p.id) ? '<span class="tick">✓ голос</span>' : ''}<span class="r muted">${open ? '▲' : '▼'}</span></div>
     <div class="cs ${p.alive && p.online ? 'on' : ''}" data-act="plToggle" data-id="${p.id}">${!p.alive ? '<span class="bad">изгнан</span> · ' : !p.online ? '<span class="muted">не в сети</span> · ' : ''}${prof ? esc(prof) + ' · ' : ''}открыто ${n} из ${CATS.length}</div>
     <div class="bar8">${CATS.map(c => `<i class="${p.revealed[c.key] ? 'on' : ''}" title="${c.name}"></i>`).join('')}</div>
-    ${open ? `<ul class="cl">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'on' : ''}"><span class="k">${c.name}</span><span class="v">${p.revealed[c.key] ? esc(p.cards[c.key]) : p.cards[c.key] != null ? `${esc(p.cards[c.key])} <span class="muted">(видно только ${p.id === view.me ? 'вам' : 'ведущему'})</span>` : '<span class="muted">🔒 скрыто</span>'}</span></li>`).join('')}</ul>
+    ${open ? `<ul class="cl">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'on' : ''}"><span class="k">${c.name}</span><span class="v">${p.revealed[c.key] ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : p.cards[c.key] != null ? `${esc(p.cards[c.key])} <span class="muted">(видно только ${p.id === view.me ? 'вам' : 'ведущему'})</span>${hint(c.key, p.cards[c.key])}` : '<span class="muted">🔒 скрыто</span>'}</span></li>`).join('')}</ul>
       ${p.specials.filter(s => !s.hidden).map(s => `<div class="small ${s.used ? 'muted' : ''}">⚡ ${esc(s.title)}${s.used ? ' (использовано)' : ''}</div>`).join('')}
       ${isHost() && view.phase === 'game' ? (p.alive ? `<button class="btn sm warn" data-act="exile" data-id="${p.id}">Изгнать вручную</button>` : `<button class="btn sm ghost" data-act="revive" data-id="${p.id}">Вернуть в игру</button>`) : ''}` : ''}
   </div></li>`; }).join('')}</ul>`;
@@ -574,15 +642,15 @@ function playersTab() {
 function bunkerTab() {
   const v = view, c = v.catastrophe, b = v.bunker;
   return `<div class="card"><div class="muted small">Как идёт раунд</div>
-      <ol class="steps"><li>По очереди каждый раскрывает хотя бы 1 карту (в 1-м раунде — профессию) и рассказывает о себе.</li>
+      <ol class="steps"><li>По очереди каждый раскрывает 2 карты (в 1-м раунде первой — профессию) и рассказывает о себе. Время вышло — недостающие карты откроются случайно.</li>
       <li>Общее обсуждение.</li><li>Голосование: кого не берём. Ничья — оправдания и переголосование, снова ничья — решает ведущий.</li></ol>
       ${v.schedule ? `<p class="small">Изгоняем по раундам: ${v.schedule.map((k, i) => `${i + 1}-й — ${k}`).join(', ')}. Мест в убежище: ${v.capacity}.</p>` : ''}</div>
     <div class="card"><div class="muted small">Катастрофа</div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p>
       <p class="small">Провести в убежище: <b>${esc(c.stay)}</b><br>Выжило: <b>${esc(c.survivors)}</b></p></div>
     <div class="card"><div class="muted small">Убежище</div>
       <p>Площадь: <b>${b.area} м²</b> · Еды на <b>${b.months} мес.</b> · Мест: <b>${v.capacity}</b></p>
-      <ul class="list">${b.features.map(f => `<li>${esc(f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
-    ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat)}</p></div>` : ''}`;
+      <ul class="list">${b.features.map(f => `<li>${esc(f)}${hint('features', f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
+    ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat.text)}</p></div>` : ''}`;
 }
 
 function logTab() {
@@ -627,7 +695,7 @@ function hostTab() {
     ${players().map(p => `<div class="card pl ${p.alive ? '' : 'dead'}">
       <div class="plh" data-act="toggleAdmin" data-id="${p.id}">${ava(p.name, p.id, 'sm')}<b>${esc(p.name)}</b> ${p.alive ? '' : '<span class="tag bad">изгнан</span>'} <span class="r muted">${openAdmin === p.id ? '▲' : '▼'}</span></div>
       ${openAdmin === p.id ? `<ul class="cards">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'open' : ''}"><div class="cat">${c.name}</div>
-          <div class="val">${p.cards[c.key] != null ? esc(p.cards[c.key]) : '<span class="muted">скрыто</span>'}</div>
+          <div class="val">${p.cards[c.key] != null ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : '<span class="muted">скрыто</span>'}</div>
           <div class="btns"><button class="btn sm ghost" data-act="toggleReveal" data-id="${p.id}" data-cat="${c.key}">${p.revealed[c.key] ? 'Скрыть' : 'Раскрыть'}</button>
           <button class="btn sm ghost" data-act="reroll" data-id="${p.id}" data-cat="${c.key}">Новая</button>
           <button class="btn sm ghost" data-act="setCard" data-id="${p.id}" data-cat="${c.key}">Своя</button></div></li>`).join('')}</ul>
@@ -639,6 +707,10 @@ function hostTab() {
 
 // ---------- обработчики ----------
 document.addEventListener('input', e => { if (e.target.id === 'chatIn') chatDraft = e.target.value; });
+document.addEventListener('change', e => {
+  if (e.target.id === 'tAs') { viewAs = e.target.value === st.hostId ? null : e.target.value; openAdmin = null; return broadcast(); }
+  if (e.target.id === 'tAuto') { botsAuto = e.target.checked; return broadcast(); }
+});
 document.addEventListener('submit', e => {
   if (e.target.id !== 'chatF') return;
   e.preventDefault();
@@ -661,6 +733,13 @@ document.addEventListener('click', e => {
       const go = () => { store.removeItem(HKEY); hostStart(name(), !$('#spect').checked); };
       return saved ? confirmModal('Старая комната будет закрыта. Продолжить?', 'Создать новую', go) : go();
     }
+    case 'test': {
+      const saved = store.getItem(HKEY);
+      const go = () => { store.removeItem(HKEY); hostStart(name(), true, null, true); toast('Тестовый режим: сеть выключена, остальные — боты'); };
+      return saved ? confirmModal('Старая комната будет закрыта. Продолжить?', 'Начать тест', go) : go();
+    }
+    case 'addBot': addBot(); return broadcast();
+    case 'botStep': { const was = botsAuto; botsAuto = true; clearTimeout(botT); botAct(); botsAuto = was; return; }
     case 'join': {
       const code = normCode($('#code').value);
       if (!$('#name').value.trim()) return toast('Введите имя');
@@ -686,7 +765,6 @@ document.addEventListener('click', e => {
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
     case 'tourSkip': return showTour(-1);
-    case 'verdict': return dispatch({ type: 'verdict', v: b.dataset.v });
     case 'hideTip': hostTipHidden = true; sessionStorage.setItem('kovcheg-tip', '1'); return render();
     case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p>
       <button class="btn ghost" data-v="sound">${soundOn ? '🔔 Звук и вибрация: вкл' : '🔕 Звук и вибрация: выкл'}</button>
@@ -741,8 +819,8 @@ if ('serviceWorker' in navigator && !qs.has('local') && location.protocol === 'h
 // ---------- обучение ----------
 const TOUR_KEY = 'kovcheg-tour';
 const TOUR = [
-  ['☢️', 'Катастрофа уже случилась', 'Есть убежище, но мест в нём — на половину игроков. За 5 раундов вы решаете, кто туда попадёт.'],
-  ['🃏', 'У вас 8 скрытых карт', 'Профессия, здоровье, хобби, багаж и другие. В свой ход раскройте хотя бы одну (в 1-м раунде — профессию) и убедите всех, что без вас не выжить. Ещё есть 2 спецусловия — козыри на один раз.'],
+  ['☢️', 'Катастрофа уже случилась', 'Есть убежище, но мест в нём — на половину игроков. За 4 раунда вы решаете, кто туда попадёт.'],
+  ['🃏', 'У вас 8 скрытых карт', 'Профессия, здоровье, хобби, багаж и другие. В свой ход раскройте 2 карты (в 1-м раунде первой — профессию) и убедите всех, что без вас не выжить. Ещё есть 2 спецусловия — козыри на один раз.'],
   ['🗳️', 'Обсуждение и голосование', 'После речей — общее обсуждение и голосование: кого не берём. Сколько изгоняем в раунде, видно в строке сверху. Карточка «что делать сейчас» всегда подскажет следующий шаг.'],
   ['📱', 'Как собрать игру', 'Один создаёт комнату, остальные входят по коду, ссылке или QR-коду. Игра хранится на телефоне ведущего — ему нельзя сворачивать её до конца партии.'],
 ];

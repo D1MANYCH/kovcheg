@@ -2,7 +2,8 @@ import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
-} from './data.js';
+} from './data.js?v=15';
+import { cardInfo } from './info.js?v=15';
 
 const rnd = n => Math.floor(Math.random() * n);
 const pick = a => a[rnd(a.length)];
@@ -11,7 +12,8 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 export const MIN_PLAYERS = 2; // для теста; рекомендуется 4+
 export const MAX_PLAYERS = 16;
-export const TOTAL_ROUNDS = 5;
+export const TOTAL_ROUNDS = 4;
+export const REVEALS_PER_ROUND = 2;
 
 // ---------- генерация карт ----------
 const pack = st => st.settings.pack || 'classic';
@@ -28,6 +30,10 @@ function genBio(st) {
   const male = Math.random() < 0.5;
   const age = genAge(st);
   let s = `${male ? 'Мужчина' : 'Женщина'}, ${age} ${ageWord(age)}`;
+  if (pack(st) !== 'family') {
+    const o = Math.random();
+    s += ', ' + (o < 0.75 ? 'гетеро' : o < 0.85 ? (male ? 'бисексуал' : 'бисексуалка') : o < 0.95 ? (male ? 'гей' : 'лесбиянка') : (male ? 'асексуал' : 'асексуалка'));
+  }
   const r = pack(st) === 'family' ? 1 : Math.random();
   if (r < 0.15) s += male ? ', бесплоден' : ', бесплодна';
   else if (!male && age < 45 && r < 0.27) s += `, беременна (${1 + rnd(8)} мес.)`;
@@ -112,7 +118,7 @@ export function createState(code, hostId, hostName, hostPlays = true) {
     settings: { speechSec: 60, discussSec: 120, revealOnExile: true, pack: 'classic' },
     players: [], log: [], decks: {},
     round: 0, totalRounds: TOTAL_ROUNDS, schedule: [], kicked: 0,
-    stage: null, order: [], speaker: 0, turnRevealed: false, timerEnd: null,
+    stage: null, order: [], speaker: 0, turnReveals: 0, timerEnd: null,
     vote: null, lastResult: null, flags: newFlags(),
     catastrophe: null, bunker: null, threat: null, startCount: 0, capacityBonus: 0,
   };
@@ -139,7 +145,7 @@ export function makeSchedule(n, rounds = TOTAL_ROUNDS) {
   const s = new Array(rounds).fill(0);
   let k = n - Math.max(1, Math.floor(n / 2));
   let i = rounds - 1;
-  while (k > 0) { s[i]++; k--; i--; if (i < 1) i = rounds - 1; }
+  while (k > 0) { s[i]++; k--; i--; if (i < 0) i = rounds - 1; }
   return s;
 }
 
@@ -147,7 +153,7 @@ function startGame(st) {
   const ps = players(st);
   if (ps.length < MIN_PLAYERS) throw err(`Нужно минимум ${MIN_PLAYERS} игрока`);
   st.decks = newDecks(st);
-  st.verdict = null;
+  st.report = null;
   st.phase = 'game';
   st.log = [];
   st.startCount = ps.length;
@@ -159,7 +165,7 @@ function startGame(st) {
     features: Array.from({ length: TOTAL_ROUNDS }, () => draw(st, 'features')),
     open: 0,
   };
-  st.threat = pick(THREATS.filter(famOk(st)));
+  st.threat = pick(THREATS.filter(t => famOk(st)(t.text)));
   for (const p of st.players) {
     if (!st.hostPlays && p.id === st.hostId) { p.alive = false; p.cards = {}; p.specials = []; continue; }
     dealPlayer(st, p);
@@ -180,7 +186,7 @@ function nextRound(st) {
   const shift = (st.round - 1) % Math.max(1, ids.length);
   st.order = ids.slice(shift).concat(ids.slice(0, shift));
   st.speaker = 0;
-  st.turnRevealed = false;
+  st.turnReveals = 0;
   st.vote = null;
   st.stage = 'reveal';
   setTimer(st, st.settings.speechSec);
@@ -209,10 +215,32 @@ function afterSpeeches(st) {
   setTimer(st, st.settings.discussSec);
 }
 
+// сколько карт игрок должен раскрыть за ход: 2 или сколько осталось скрытых
+export function turnQuota(st, p) {
+  const hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]).length;
+  return Math.min(REVEALS_PER_ROUND, (st.turnReveals || 0) + hidden);
+}
+
+// время речи вышло: недостающие карты раскрываются случайно, ход переходит дальше
+function timeUp(st) {
+  if (st.stage === 'reveal') {
+    const p = P(st, st.order[st.speaker]);
+    if (p) {
+      while ((st.turnReveals || 0) < turnQuota(st, p)) {
+        const hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]);
+        const k = st.round === 1 && !p.revealed.prof ? 'prof' : pick(hidden);
+        p.revealed[k] = true; st.turnReveals = (st.turnReveals || 0) + 1;
+        log(st, `Время вышло — у ${p.name} раскрыто «${CAT_NAME[k]}»: ${p.cards[k]}`);
+      }
+    }
+  }
+  endTurn(st);
+}
+
 function endTurn(st) {
   if (st.stage === 'reveal' || st.stage === 'justify') {
     st.speaker++;
-    st.turnRevealed = false;
+    st.turnReveals = 0;
     if (st.speaker >= st.order.length) {
       if (st.stage === 'reveal') afterSpeeches(st);
       else startVote(st, st.vote.candidates, true);
@@ -295,12 +323,13 @@ function proceedRound(st) {
 
 function finish(st) {
   st.phase = 'final';
-  st.verdict = { votes: {}, closed: false };
   st.stage = null;
   st.timerEnd = null;
   st.vote = null;
   st.bunker.open = st.bunker.features.length;
   log(st, `Игра окончена. В бункер попали: ${alive(st).map(p => p.name).join(', ')}`);
+  st.report = survivalReport(st);
+  log(st, `Итог: ${st.report.title}`);
 }
 
 function backToLobby(st) {
@@ -309,7 +338,7 @@ function backToLobby(st) {
   st.round = 0;
   st.vote = null;
   st.lastResult = null;
-  st.verdict = null;
+  st.report = null;
   st.timerEnd = null;
   for (const p of st.players) { p.alive = true; p.cards = {}; p.revealed = {}; p.specials = []; }
 }
@@ -411,10 +440,11 @@ export function handle(st, pid, a) {
       if (!me.alive) throw err('Вы изгнаны');
       if (!(a.cat in me.revealed)) throw err('Нет такой карты');
       if (me.revealed[a.cat]) return;
-      const myTurn = st.stage === 'reveal' && st.order[st.speaker] === pid;
-      if (myTurn && st.round === 1 && !st.turnRevealed && a.cat !== 'prof' && !me.revealed.prof) throw err('В первом раунде сначала раскрывается профессия');
+      if (!(st.stage === 'reveal' && st.order[st.speaker] === pid)) throw err('Карты раскрываются в свой ход');
+      if (st.round === 1 && a.cat !== 'prof' && !me.revealed.prof) throw err('В первом раунде сначала раскрывается профессия');
+      if ((st.turnReveals || 0) >= REVEALS_PER_ROUND) throw err(`За ход раскрывается ${REVEALS_PER_ROUND} карты`);
       me.revealed[a.cat] = true;
-      if (myTurn) st.turnRevealed = true;
+      st.turnReveals = (st.turnReveals || 0) + 1;
       log(st, `${me.name} раскрывает «${CAT_NAME[a.cat]}»: ${me.cards[a.cat]}`);
       return;
     }
@@ -423,7 +453,7 @@ export function handle(st, pid, a) {
       const cur = st.order[st.speaker];
       if (!(st.stage === 'reveal' || st.stage === 'justify')) throw err('Сейчас не ход');
       if (cur !== pid && !isHost) throw err('Сейчас не ваш ход');
-      if (cur === pid && st.stage === 'reveal' && !st.turnRevealed && !isHost) throw err('Раскройте хотя бы одну карту');
+      if (cur === pid && st.stage === 'reveal' && (st.turnReveals || 0) < turnQuota(st, me) && !isHost) throw err(turnQuota(st, me) === 1 ? 'Раскройте 1 карту' : `Раскройте ${turnQuota(st, me)} карты`);
       endTurn(st);
       return;
     }
@@ -439,16 +469,6 @@ export function handle(st, pid, a) {
       return;
     }
     case 'special': useSpecial(st, me, a.idx, a.target); return;
-    case 'verdict': {
-      // финал: все игроки (и изгнанные) решают, справится ли команда с испытанием
-      if (st.phase !== 'final' || !st.verdict) throw err('Игра ещё идёт');
-      if (st.verdict.closed) throw err('Итог уже подведён');
-      if (!players(st).some(p => p.id === pid)) throw err('Ведущий без карт не голосует');
-      st.verdict.votes[pid] = a.v === 'yes' ? 'yes' : 'no';
-      if (players(st).every(p => st.verdict.votes[p.id])) closeVerdict(st);
-      return;
-    }
-    case 'closeVerdict': needHost(); if (st.phase !== 'final' || !st.verdict || st.verdict.closed) throw err('Нечего подводить'); closeVerdict(st); return;
 
     // ---- ведущий ----
     case 'start': needHost(); if (st.phase === 'game') throw err('Уже идёт'); startGame(st); return;
@@ -464,7 +484,7 @@ export function handle(st, pid, a) {
       else { const t = P(st, a.target); if (t) { if (t.alive) exileManual(st, t); } }
       return;
     case 'startVote': needHost(); inGame();
-      if (!['discuss', 'reveal', 'roundEnd'].includes(st.stage)) throw err('Сейчас нельзя');
+      if (!['discuss', 'roundEnd'].includes(st.stage)) throw err('Голосование — после речей');
       startVote(st, alive(st).map(p => p.id)); return;
     case 'closeVote': needHost(); inGame(); if (st.stage !== 'vote') throw err('Голосование не идёт'); closeVote(st); return;
     case 'restartVote': needHost(); inGame(); if (st.stage !== 'vote') throw err('Голосование не идёт'); st.vote.votes = {}; log(st, 'Ведущий перезапустил голосование.'); return;
@@ -473,6 +493,9 @@ export function handle(st, pid, a) {
       else { st.vote = null; log(st, 'Ведущий решил никого не изгонять.'); st.kicked++; afterExile(st); }
       return;
     case 'skipSpeaker': needHost(); inGame(); endTurn(st); return;
+    case 'timeUp': needHost(); inGame();
+      if (!(st.stage === 'reveal' || st.stage === 'justify') || st.paused || !st.timerEnd || Date.now() < st.timerEnd - 1000) return;
+      timeUp(st); return;
     case 'toDiscuss': needHost(); inGame(); afterSpeeches(st); return;
     case 'nextRound': needHost(); inGame(); proceedRound(st); return;
     case 'timer': needHost(); setTimer(st, +a.sec || 0); return;
@@ -492,10 +515,75 @@ export function handle(st, pid, a) {
   }
 }
 
-function closeVerdict(st) {
-  st.verdict.closed = true;
-  const vs = Object.values(st.verdict.votes), y = vs.filter(x => x === 'yes').length, n = vs.length - y;
-  log(st, `Вердикт: ${y > n ? 'команда справится' : y < n ? 'команда не справится' : 'мнения разделились'} (${y} за, ${n} против)`);
+// ---------- итог: выжили или нет ----------
+const NEED_NAME = { food: 'еда и вода', tech: 'техника и энергия', build: 'ремонт и стройка', med: 'медицина', defense: 'защита', psych: 'психология и порядок', know: 'знания', morale: 'боевой дух' };
+const PERSON_CATS = ['prof', 'hobby', 'health', 'phobia', 'trait', 'fact', 'baggage'];
+
+// детерминированный расчёт по открытым картам выживших и бункера
+export function survivalReport(st) {
+  const ppl = alive(st).filter(p => p.cards?.bio);
+  const reasons = [];
+  const add = (ok, text) => reasons.push({ ok, text });
+  const sum = {}, by = {};
+  const put = (tags, who) => { for (const k in tags) { sum[k] = (sum[k] || 0) + tags[k]; if (who && tags[k] > 0) (by[k] = by[k] || {})[who] = (by[k][who] || 0) + tags[k]; } };
+  const bios = new Map();
+  const top = k => Object.entries(by[k] || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]).join(', ');
+  let score = 0;
+
+  // 1. медик и здоровье
+  const medics = ppl.filter(p => ['prof', 'hobby'].some(c => (cardInfo(c, p.cards[c])?.tags.med || 0) >= 1));
+  const hasMed = medics.length > 0;
+  const dead = hasMed ? [] : ppl.filter(p => /критическое состояние\)$/.test(p.cards.health || ''));
+  if (hasMed) add(true, `Медик есть: ${medics.map(p => p.name).join(', ')}`);
+  for (const p of dead) { add(false, `${p.name} умирает без врача (${p.cards.health})`); score -= 1; }
+  const live = ppl.filter(p => !dead.includes(p));
+  if (!live.length) return { outcome: 'dead', title: 'Все погибли', score: -99, reasons, years: st.catastrophe?.years || 0 };
+  for (const p of live) {
+    const b = cardInfo('bio', p.cards.bio); bios.set(p.id, b); put(b.tags, null);
+    for (const c of PERSON_CATS) { const i = cardInfo(c, p.cards[c]); if (i) put(i.tags, p.name); }
+  }
+  for (const f of st.bunker?.features || []) { const i = cardInfo('features', f); if (i) put(i.tags, 'бункер'); }
+  const pen = (sum.needMed || 0) * (hasMed ? 0.5 : 1);
+  const hp = Math.min(3, Math.round(pen / 3));
+  if (hp) { score -= hp; add(false, `Болезни отнимают силы (−${hp}${hasMed ? ', медик снизил вдвое' : ', медика нет'})`); }
+
+  // 2. потребности катастрофы
+  const needs = st.catastrophe?.needs || {};
+  for (const k in needs) {
+    const have = Math.round((sum[k] || 0) * 10) / 10, n = needs[k], who = top(k);
+    if (have >= n) { score += 2; add(true, `${NEED_NAME[k]}: закрыто (${have} из ${n})${who ? ' — ' + who : ''}`); }
+    else if (have >= n / 2) add(null, `${NEED_NAME[k]}: частично (${have} из ${n})${who ? ' — ' + who : ''}`);
+    else { score -= 3; add(false, `${NEED_NAME[k]}: не хватает (${have} из ${n})`); }
+  }
+
+  // 3. испытание
+  if (st.threat) {
+    const ks = [].concat(st.threat.need), have = ks.reduce((a, k) => a + (sum[k] || 0), 0), who = ks.map(top).filter(Boolean).join(', ');
+    if (have >= 1) { score += 2; add(true, `Испытание пройдено: ${ks.map(k => NEED_NAME[k]).join(' / ')}${who ? ' — ' + who : ''}`); }
+    else { score -= 3; add(false, `Испытание провалено: никто не разбирается (${ks.map(k => NEED_NAME[k]).join(' / ')})`); }
+  }
+
+  // 4. обуза и мораль
+  if ((sum.burden || 0) >= 1) { const b = Math.min(3, Math.round(sum.burden / 3)); if (b) { score -= b; add(false, `Обуза для группы: старики, увечья, слабость (−${b})`); } }
+  const mood = (sum.morale || 0) + (sum.psych || 0) - (sum.conflict || 0);
+  if (mood < 0) { score -= 2; add(false, `Ссоры и упадок духа (конфликты перевешивают на ${Math.round(-mood * 10) / 10})`); }
+  else if (mood >= 3) { score += 1; add(true, 'Крепкий дух команды'); }
+
+  // 5. продолжение рода
+  const fertile = (p, male) => { const b = bios.get(p.id); return b.male === male && !b.infertile && b.age <= (male ? 65 : 45) && (!b.orient || /^гетеро|^бисексуал/.test(b.orient)); };
+  const pregnant = live.filter(p => bios.get(p.id).pregnant);
+  const pair = live.some(p => fertile(p, true)) && live.some(p => fertile(p, false));
+  const okPreg = pregnant.filter(() => hasMed || (sum.birth || 0) > 0);
+  const years = st.catastrophe?.years || 0;
+  const rod = pair || okPreg.length > 0;
+  if (pair) { score += 2; add(true, 'Есть пара, способная завести детей — род продолжится'); }
+  else if (okPreg.length) { score += 1; add(true, `Беременность (${okPreg.map(p => p.name).join(', ')}) — родится новый житель`); }
+  else if (pregnant.length) add(false, `${pregnant.map(p => p.name).join(', ')}: без медика роды под угрозой`);
+  if (!rod) { if (years >= 3) { score -= 2; add(false, `Пары для продолжения рода нет, а сидеть ${years} лет`); } else add(null, 'Пары для продолжения рода нет'); }
+
+  const outcome = score < -5 ? 'dead' : score < 1 ? 'losses' : !rod ? 'norod' : 'revived';
+  const TITLE = { revived: 'Выжили и возродили человечество', norod: 'Выжили, но род прервётся', losses: 'Выжили с потерями', dead: 'Все погибли' };
+  return { outcome, title: TITLE[outcome], score, reasons, years };
 }
 
 // смена ведущего (передача роли или замена пропавшего): новый ведущий играет, старый-наблюдатель выбывает
@@ -541,7 +629,7 @@ export function viewFor(st, pid, online = {}) {
     me: pid, now: Date.now(), code: st.code, phase: st.phase, hostId: st.hostId, hostPlays: st.hostPlays,
     settings: st.settings, players: ps, log: st.log.slice(-120),
     round: st.round, totalRounds: st.totalRounds, schedule: st.schedule || null, kicksLeft: st.phase === 'game' ? kicksLeft(st) : 0,
-    stage: st.stage, order: st.order, speaker: st.speaker, turnRevealed: st.turnRevealed, timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
+    stage: st.stage, order: st.order, speaker: st.speaker, turnReveals: st.turnReveals || 0, revealsPerRound: REVEALS_PER_ROUND, timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
     capacity: st.phase === 'lobby' ? null : capacity(st), aliveCount: alive(st).length,
     vote: st.vote ? {
       candidates: st.vote.candidates, isRevote: st.vote.isRevote,
@@ -553,10 +641,6 @@ export function viewFor(st, pid, online = {}) {
     bunker: st.bunker ? { area: st.bunker.area, months: st.bunker.months, features: st.bunker.features.slice(0, st.bunker.open), total: st.bunker.features.length } : null,
     threat: (st.phase === 'final' || omniscient) ? st.threat : null,
     startCount: st.startCount || null,
-    verdict: st.verdict ? {
-      yes: Object.values(st.verdict.votes).filter(x => x === 'yes').length, no: Object.values(st.verdict.votes).filter(x => x === 'no').length,
-      total: players(st).length, mine: st.verdict.votes[pid] || null, closed: st.verdict.closed,
-      votes: st.verdict.closed ? { ...st.verdict.votes } : null,
-    } : null,
+    report: st.phase === 'final' ? st.report || null : null,
   };
 }
