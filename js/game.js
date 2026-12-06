@@ -1,6 +1,7 @@
 import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, SPECIALS, SPECIALS_PER_PLAYER,
+  PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
 } from './data.js';
 
 const rnd = n => Math.floor(Math.random() * n);
@@ -13,18 +14,21 @@ export const MAX_PLAYERS = 16;
 export const TOTAL_ROUNDS = 5;
 
 // ---------- генерация карт ----------
-function genAge() {
+const pack = st => st.settings.pack || 'classic';
+const famOk = st => x => pack(st) !== 'family' || !FAMILY_EXCLUDE.has(x);
+function genAge(st) {
   const r = Math.random();
+  if (pack(st) === 'hardcore' && r < 0.35) return 60 + rnd(31);
   if (r < 0.15) return 18 + rnd(7);
   if (r < 0.75) return 25 + rnd(30);
   if (r < 0.93) return 55 + rnd(20);
   return 75 + rnd(16);
 }
-function genBio() {
+function genBio(st) {
   const male = Math.random() < 0.5;
-  const age = genAge();
+  const age = genAge(st);
   let s = `${male ? 'Мужчина' : 'Женщина'}, ${age} ${ageWord(age)}`;
-  const r = Math.random();
+  const r = pack(st) === 'family' ? 1 : Math.random();
   if (r < 0.15) s += male ? ', бесплоден' : ', бесплодна';
   else if (!male && age < 45 && r < 0.27) s += `, беременна (${1 + rnd(8)} мес.)`;
   return { text: s, age };
@@ -43,29 +47,29 @@ function genProf(age) {
   const exp = Math.min(maxExp, rnd(Math.min(maxExp, 30) + 1));
   return { name: null, exp };
 }
-function genHealth() {
-  const [name, sev] = pick(HEALTH);
-  return sev ? `${name} (${pick(SEVERITY)})` : name;
+function genHealth(st) {
+  const p = pack(st);
+  const list = HEALTH.filter(([n]) => famOk(st)(n) && !(p === 'hardcore' && HARD_HEALTH_EXCLUDE.has(n)));
+  const [name, sev] = pick(list);
+  return sev ? `${name} (${pick(p === 'family' ? SEVERITY.slice(0, 2) : p === 'hardcore' ? SEVERITY.slice(1) : SEVERITY)})` : name;
 }
 
-const DECK_SRC = { prof: PROFESSIONS, hobby: HOBBIES, phobia: PHOBIAS, trait: TRAITS, fact: FACTS, baggage: BAGGAGE };
+const DECK_SRC = { prof: PROFESSIONS, hobby: HOBBIES, phobia: PHOBIAS, trait: TRAITS, fact: FACTS, baggage: BAGGAGE, features: BUNKER_FEATURES };
 
-function newDecks() {
+function fresh(st, key) {
+  if (key === 'specials') return shuffle(SPECIALS.map((_, i) => i));
+  if (key === 'catastrophe') return shuffle(CATASTROPHES.map((_, i) => i).filter(i => famOk(st)(CATASTROPHES[i].title)));
+  const extra = { family: FAMILY_EXTRA, hardcore: HARD_EXTRA }[pack(st)]?.[key] || [];
+  return shuffle(DECK_SRC[key].filter(famOk(st)).concat(extra));
+}
+function newDecks(st) {
   const d = {};
-  for (const k in DECK_SRC) d[k] = shuffle(DECK_SRC[k]);
-  d.specials = shuffle(SPECIALS.map((_, i) => i));
-  d.catastrophe = shuffle(CATASTROPHES.map((_, i) => i));
-  d.features = shuffle(BUNKER_FEATURES);
+  for (const k of [...Object.keys(DECK_SRC), 'specials', 'catastrophe']) d[k] = fresh(st, k);
   return d;
 }
 function draw(st, key) {
   let deck = st.decks[key];
-  if (!deck.length) {
-    if (DECK_SRC[key]) deck = st.decks[key] = shuffle(DECK_SRC[key]);
-    else if (key === 'features') deck = st.decks[key] = shuffle(BUNKER_FEATURES);
-    else if (key === 'specials') deck = st.decks[key] = shuffle(SPECIALS.map((_, i) => i));
-    else if (key === 'catastrophe') deck = st.decks[key] = shuffle(CATASTROPHES.map((_, i) => i));
-  }
+  if (!deck || !deck.length) deck = st.decks[key] = fresh(st, key);
   return deck.pop();
 }
 
@@ -73,8 +77,8 @@ function playerAge(p) { return p.age || 40; }
 
 export function drawCard(st, p, cat) {
   switch (cat) {
-    case 'bio': { const b = genBio(); p.age = b.age; return b.text; }
-    case 'health': return genHealth();
+    case 'bio': { const b = genBio(st); p.age = b.age; return b.text; }
+    case 'health': return genHealth(st);
     case 'prof': {
       const name = draw(st, 'prof');
       const exp = genProf(playerAge(p)).exp;
@@ -105,8 +109,8 @@ function dealPlayer(st, p) {
 export function createState(code, hostId, hostName, hostPlays = true) {
   const st = {
     v: 1, code, phase: 'lobby', hostId, hostPlays,
-    settings: { speechSec: 60, discussSec: 120, revealOnExile: true },
-    players: [], log: [], decks: newDecks(),
+    settings: { speechSec: 60, discussSec: 120, revealOnExile: true, pack: 'classic' },
+    players: [], log: [], decks: {},
     round: 0, totalRounds: TOTAL_ROUNDS, schedule: [], kicked: 0,
     stage: null, order: [], speaker: 0, turnRevealed: false, timerEnd: null,
     vote: null, lastResult: null, flags: newFlags(),
@@ -142,7 +146,7 @@ export function makeSchedule(n, rounds = TOTAL_ROUNDS) {
 function startGame(st) {
   const ps = players(st);
   if (ps.length < MIN_PLAYERS) throw err(`Нужно минимум ${MIN_PLAYERS} игрока`);
-  st.decks = newDecks();
+  st.decks = newDecks(st);
   st.verdict = null;
   st.phase = 'game';
   st.log = [];
@@ -155,13 +159,14 @@ function startGame(st) {
     features: Array.from({ length: TOTAL_ROUNDS }, () => draw(st, 'features')),
     open: 0,
   };
-  st.threat = pick(THREATS);
+  st.threat = pick(THREATS.filter(famOk(st)));
   for (const p of st.players) {
     if (!st.hostPlays && p.id === st.hostId) { p.alive = false; p.cards = {}; p.specials = []; continue; }
     dealPlayer(st, p);
   }
   st.schedule = makeSchedule(ps.length);
   st.round = 0;
+  if (pack(st) !== 'classic') log(st, `Набор карт: ${PACKS[pack(st)].name}.`);
   log(st, `Катастрофа: ${st.catastrophe.title}. Мест в бункере: ${capacity(st)} из ${ps.length}.`);
   nextRound(st);
 }
@@ -438,6 +443,7 @@ export function handle(st, pid, a) {
     case 'settings': needHost();
       if (a.settings) for (const k of ['speechSec', 'discussSec']) if (a.settings[k] != null) st.settings[k] = Math.max(0, Math.min(600, +a.settings[k] || 0));
       if (a.settings && a.settings.revealOnExile != null) st.settings.revealOnExile = !!a.settings.revealOnExile;
+      if (a.settings && a.settings.pack in PACKS && st.phase !== 'game') st.settings.pack = a.settings.pack;
       if (a.hostPlays != null && st.phase === 'lobby') st.hostPlays = !!a.hostPlays;
       return;
     case 'kick': needHost();
