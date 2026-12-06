@@ -3,6 +3,7 @@ import {
   CATASTROPHES, BUNKER_FEATURES, THREATS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
 } from './data.js';
+import { cardInfo } from './info.js';
 
 const rnd = n => Math.floor(Math.random() * n);
 const pick = a => a[rnd(a.length)];
@@ -151,7 +152,7 @@ function startGame(st) {
   const ps = players(st);
   if (ps.length < MIN_PLAYERS) throw err(`Нужно минимум ${MIN_PLAYERS} игрока`);
   st.decks = newDecks(st);
-  st.verdict = null;
+  st.report = null;
   st.phase = 'game';
   st.log = [];
   st.startCount = ps.length;
@@ -163,7 +164,7 @@ function startGame(st) {
     features: Array.from({ length: TOTAL_ROUNDS }, () => draw(st, 'features')),
     open: 0,
   };
-  st.threat = pick(THREATS.filter(famOk(st)));
+  st.threat = pick(THREATS.filter(t => famOk(st)(t.text)));
   for (const p of st.players) {
     if (!st.hostPlays && p.id === st.hostId) { p.alive = false; p.cards = {}; p.specials = []; continue; }
     dealPlayer(st, p);
@@ -299,12 +300,13 @@ function proceedRound(st) {
 
 function finish(st) {
   st.phase = 'final';
-  st.verdict = { votes: {}, closed: false };
   st.stage = null;
   st.timerEnd = null;
   st.vote = null;
   st.bunker.open = st.bunker.features.length;
   log(st, `Игра окончена. В бункер попали: ${alive(st).map(p => p.name).join(', ')}`);
+  st.report = survivalReport(st);
+  log(st, `Итог: ${st.report.title}`);
 }
 
 function backToLobby(st) {
@@ -313,7 +315,7 @@ function backToLobby(st) {
   st.round = 0;
   st.vote = null;
   st.lastResult = null;
-  st.verdict = null;
+  st.report = null;
   st.timerEnd = null;
   for (const p of st.players) { p.alive = true; p.cards = {}; p.revealed = {}; p.specials = []; }
 }
@@ -443,16 +445,6 @@ export function handle(st, pid, a) {
       return;
     }
     case 'special': useSpecial(st, me, a.idx, a.target); return;
-    case 'verdict': {
-      // финал: все игроки (и изгнанные) решают, справится ли команда с испытанием
-      if (st.phase !== 'final' || !st.verdict) throw err('Игра ещё идёт');
-      if (st.verdict.closed) throw err('Итог уже подведён');
-      if (!players(st).some(p => p.id === pid)) throw err('Ведущий без карт не голосует');
-      st.verdict.votes[pid] = a.v === 'yes' ? 'yes' : 'no';
-      if (players(st).every(p => st.verdict.votes[p.id])) closeVerdict(st);
-      return;
-    }
-    case 'closeVerdict': needHost(); if (st.phase !== 'final' || !st.verdict || st.verdict.closed) throw err('Нечего подводить'); closeVerdict(st); return;
 
     // ---- ведущий ----
     case 'start': needHost(); if (st.phase === 'game') throw err('Уже идёт'); startGame(st); return;
@@ -496,10 +488,75 @@ export function handle(st, pid, a) {
   }
 }
 
-function closeVerdict(st) {
-  st.verdict.closed = true;
-  const vs = Object.values(st.verdict.votes), y = vs.filter(x => x === 'yes').length, n = vs.length - y;
-  log(st, `Вердикт: ${y > n ? 'команда справится' : y < n ? 'команда не справится' : 'мнения разделились'} (${y} за, ${n} против)`);
+// ---------- итог: выжили или нет ----------
+const NEED_NAME = { food: 'еда и вода', tech: 'техника и энергия', build: 'ремонт и стройка', med: 'медицина', defense: 'защита', psych: 'психология и порядок', know: 'знания', morale: 'боевой дух' };
+const PERSON_CATS = ['prof', 'hobby', 'health', 'phobia', 'trait', 'fact', 'baggage'];
+
+// детерминированный расчёт по открытым картам выживших и бункера
+export function survivalReport(st) {
+  const ppl = alive(st).filter(p => p.cards?.bio);
+  const reasons = [];
+  const add = (ok, text) => reasons.push({ ok, text });
+  const sum = {}, by = {};
+  const put = (tags, who) => { for (const k in tags) { sum[k] = (sum[k] || 0) + tags[k]; if (who && tags[k] > 0) (by[k] = by[k] || {})[who] = (by[k][who] || 0) + tags[k]; } };
+  const bios = new Map();
+  for (const p of ppl) {
+    const b = cardInfo('bio', p.cards.bio); bios.set(p.id, b); put(b.tags, null);
+    for (const c of PERSON_CATS) { const i = cardInfo(c, p.cards[c]); if (i) put(i.tags, p.name); }
+  }
+  for (const f of st.bunker?.features || []) { const i = cardInfo('features', f); if (i) put(i.tags, 'бункер'); }
+  const top = k => Object.entries(by[k] || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]).join(', ');
+  let score = 0;
+
+  // 1. медик и здоровье
+  const medics = ppl.filter(p => ['prof', 'hobby'].some(c => (cardInfo(c, p.cards[c])?.tags.med || 0) >= 1));
+  const hasMed = medics.length > 0;
+  const dead = hasMed ? [] : ppl.filter(p => /критическое состояние\)$/.test(p.cards.health || ''));
+  if (hasMed) add(true, `Медик есть: ${medics.map(p => p.name).join(', ')}`);
+  for (const p of dead) { add(false, `${p.name} умирает без врача (${p.cards.health})`); score -= 1; }
+  const live = ppl.filter(p => !dead.includes(p));
+  if (!live.length) return { outcome: 'dead', title: 'Все погибли', score: -99, reasons, years: st.catastrophe?.years || 0 };
+  const pen = (sum.needMed || 0) * (hasMed ? 0.5 : 1);
+  const hp = Math.min(3, Math.round(pen / 3));
+  if (hp) { score -= hp; add(false, `Болезни отнимают силы (−${hp}${hasMed ? ', медик снизил вдвое' : ', медика нет'})`); }
+
+  // 2. потребности катастрофы
+  const needs = st.catastrophe?.needs || {};
+  for (const k in needs) {
+    const have = Math.round((sum[k] || 0) * 10) / 10, n = needs[k], who = top(k);
+    if (have >= n) { score += 2; add(true, `${NEED_NAME[k]}: закрыто (${have} из ${n})${who ? ' — ' + who : ''}`); }
+    else if (have >= n / 2) add(null, `${NEED_NAME[k]}: частично (${have} из ${n})${who ? ' — ' + who : ''}`);
+    else { score -= 3; add(false, `${NEED_NAME[k]}: не хватает (${have} из ${n})`); }
+  }
+
+  // 3. испытание
+  if (st.threat) {
+    const ks = [].concat(st.threat.need), have = ks.reduce((a, k) => a + (sum[k] || 0), 0), who = ks.map(top).filter(Boolean).join(', ');
+    if (have >= 1) { score += 2; add(true, `Испытание пройдено: ${ks.map(k => NEED_NAME[k]).join(' / ')}${who ? ' — ' + who : ''}`); }
+    else { score -= 3; add(false, `Испытание провалено: никто не разбирается (${ks.map(k => NEED_NAME[k]).join(' / ')})`); }
+  }
+
+  // 4. обуза и мораль
+  if ((sum.burden || 0) >= 1) { const b = Math.min(3, Math.round(sum.burden / 3)); if (b) { score -= b; add(false, `Обуза для группы: старики, увечья, слабость (−${b})`); } }
+  const mood = (sum.morale || 0) + (sum.psych || 0) - (sum.conflict || 0);
+  if (mood < 0) { score -= 2; add(false, `Ссоры и упадок духа (конфликты перевешивают на ${Math.round(-mood * 10) / 10})`); }
+  else if (mood >= 3) { score += 1; add(true, 'Крепкий дух команды'); }
+
+  // 5. продолжение рода
+  const fertile = (p, male) => { const b = bios.get(p.id); return b.male === male && !b.infertile && b.age <= (male ? 65 : 45) && (!b.orient || /^гетеро|^бисексуал/.test(b.orient)); };
+  const pregnant = live.filter(p => bios.get(p.id).pregnant);
+  const pair = live.some(p => fertile(p, true)) && live.some(p => fertile(p, false));
+  const okPreg = pregnant.filter(() => hasMed || (sum.birth || 0) > 0);
+  const years = st.catastrophe?.years || 0;
+  const rod = pair || okPreg.length > 0;
+  if (pair) { score += 2; add(true, 'Есть пара, способная завести детей — род продолжится'); }
+  else if (okPreg.length) { score += 1; add(true, `Беременность (${okPreg.map(p => p.name).join(', ')}) — родится новый житель`); }
+  else if (pregnant.length) add(false, `${pregnant.map(p => p.name).join(', ')}: без медика роды под угрозой`);
+  if (!rod) { if (years >= 3) { score -= 2; add(false, `Пары для продолжения рода нет, а сидеть ${years} лет`); } else add(null, 'Пары для продолжения рода нет'); }
+
+  const outcome = score < -5 ? 'dead' : score < 1 ? 'losses' : !rod ? 'norod' : 'revived';
+  const TITLE = { revived: 'Выжили и возродили человечество', norod: 'Выжили, но род прервётся', losses: 'Выжили с потерями', dead: 'Все погибли' };
+  return { outcome, title: TITLE[outcome], score, reasons, years };
 }
 
 // смена ведущего (передача роли или замена пропавшего): новый ведущий играет, старый-наблюдатель выбывает
@@ -557,10 +614,6 @@ export function viewFor(st, pid, online = {}) {
     bunker: st.bunker ? { area: st.bunker.area, months: st.bunker.months, features: st.bunker.features.slice(0, st.bunker.open), total: st.bunker.features.length } : null,
     threat: (st.phase === 'final' || omniscient) ? st.threat : null,
     startCount: st.startCount || null,
-    verdict: st.verdict ? {
-      yes: Object.values(st.verdict.votes).filter(x => x === 'yes').length, no: Object.values(st.verdict.votes).filter(x => x === 'no').length,
-      total: players(st).length, mine: st.verdict.votes[pid] || null, closed: st.verdict.closed,
-      votes: st.verdict.closed ? { ...st.verdict.votes } : null,
-    } : null,
+    report: st.phase === 'final' ? st.report || null : null,
   };
 }

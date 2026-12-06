@@ -128,9 +128,6 @@ function botAct() {
   } else if (st.phase === 'game' && st.stage === 'vote') {
     const p = st.players.find(p => bot(p.id) && p.alive && !st.vote.votes[p.id] && !st.flags.blocked[p.id] && st.vote.candidates.some(c => c !== p.id));
     if (p) { pid = p.id; a = { type: 'vote', target: pickOf(st.vote.candidates.filter(c => c !== p.id)) }; }
-  } else if (st.phase === 'final' && st.verdict && !st.verdict.closed) {
-    const p = st.players.find(p => bot(p.id) && !st.verdict.votes[p.id]);
-    if (p) { pid = p.id; a = { type: 'verdict', v: Math.random() < 0.5 ? 'yes' : 'no' }; }
   }
   if (!a) return;
   try { handle(st, pid, a); } catch (e) { console.warn('бот', e.message); return; }
@@ -474,26 +471,19 @@ function stageLine() {
 
 // ---------- финал ----------
 function finalPanel() {
-  const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), vd = v.verdict;
+  const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), rp = v.report;
   const card = p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
     <div class="cs">${esc(p.cards.prof || '')}${hint('prof', p.cards.prof)}</div>
     <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}${hint(c.key, p.cards[c.key])}</span></li>`).join('')}</ul></div></li>`;
-  let verdict = '';
-  if (vd) {
-    const n = vd.yes + vd.no, res = vd.yes > vd.no ? ['ok', 'Команда справится!'] : vd.yes < vd.no ? ['bad', 'Команда не справится'] : ['', 'Мнения разделились'];
-    verdict = vd.closed
-      ? `<div class="verdict ${res[0]}">${res[1]}<small>${vd.yes} за · ${vd.no} против</small></div>
-        <details class="small"><summary>Кто как голосовал</summary>${Object.entries(vd.votes).map(([id, x]) => `${esc(P(id)?.name)} — ${x === 'yes' ? '✅ справятся' : '❌ не справятся'}`).join('<br>')}</details>`
-      : `<p class="small">Справится ли эта команда с испытанием? Голосуют все, и изгнанные тоже.</p>
-        ${players().some(p => p.id === v.me) ? `<div class="grid"><button class="btn ${vd.mine === 'yes' ? '' : 'ghost'}" data-act="verdict" data-v="yes">✅ Справятся</button><button class="btn ${vd.mine === 'no' ? '' : 'ghost'}" data-act="verdict" data-v="no">❌ Не справятся</button></div>` : ''}
-        <div class="meter"><i style="width:${vd.total ? n / vd.total * 100 : 0}%"></i></div><p class="muted small">Проголосовали ${n} из ${vd.total}. Итог откроется, когда проголосуют все${h ? ' или когда вы его подведёте' : ''}.</p>
-        ${h ? `<button class="btn ghost" data-act="closeVerdict" ${n ? '' : 'disabled'}>Подвести итог сейчас</button>` : ''}`;
-  }
+  const cls = { revived: 'ok', norod: '', losses: '', dead: 'bad' }, ico = { true: '✅', false: '❌', null: '⚠️' };
+  const report = rp ? `<div class="card hl"><div class="verdict ${cls[rp.outcome]}">${esc(rp.title)}<small>расчёт по картам выживших и бункера${rp.years ? ` · ${esc(v.catastrophe?.stay || '')} под землёй` : ''}</small></div>
+      <ul class="reasons small">${rp.reasons.map(r => `<li>${ico[r.ok]} ${esc(r.text)}</li>`).join('')}</ul></div>` : '';
   return `<div class="card final hero2"><div class="muted small">${esc(v.catastrophe?.title || '')}</div><h3>В убежище попали ${surv.length} из ${v.startCount || players().length}</h3>
       <p class="small muted">Все карты теперь открыты.</p></div>
+    ${report}
     <ul class="chats group final-list">${surv.map(card).join('')}</ul>
     ${out.length ? `<div class="cap">Не попали</div><div class="group small">${out.map(p => `<span class="outp">${ava(p.name, p.id, 'xs')}${esc(p.name)} <span class="muted">— ${esc(p.cards.prof || '')}</span></span>`).join('')}</div>` : ''}
-    ${v.threat ? `<div class="cap">Испытание в убежище</div><div class="card hl"><p><b>${esc(v.threat)}</b></p>${verdict}</div>` : ''}
+    ${v.threat ? `<div class="cap">Испытание в убежище</div><div class="card"><p><b>${esc(v.threat.text)}</b></p></div>` : ''}
     ${h ? '<button class="btn" data-act="lobby">Новая партия</button>' : ''}`;
 }
 
@@ -639,7 +629,7 @@ function bunkerTab() {
     <div class="card"><div class="muted small">Убежище</div>
       <p>Площадь: <b>${b.area} м²</b> · Еды на <b>${b.months} мес.</b> · Мест: <b>${v.capacity}</b></p>
       <ul class="list">${b.features.map(f => `<li>${esc(f)}${hint('features', f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
-    ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat)}</p></div>` : ''}`;
+    ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat.text)}</p></div>` : ''}`;
 }
 
 function logTab() {
@@ -754,7 +744,6 @@ document.addEventListener('click', e => {
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
     case 'tourSkip': return showTour(-1);
-    case 'verdict': return dispatch({ type: 'verdict', v: b.dataset.v });
     case 'hideTip': hostTipHidden = true; sessionStorage.setItem('kovcheg-tip', '1'); return render();
     case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p>
       <button class="btn ghost" data-v="sound">${soundOn ? '🔔 Звук и вибрация: вкл' : '🔕 Звук и вибрация: выкл'}</button>
