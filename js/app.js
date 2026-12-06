@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '8';
+const VERSION = '9';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -264,6 +264,8 @@ const ICON = {
 };
 const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 let logJump = false, started = Date.now();
+const REACTS = ['👍', '👎', '😂', '😮', '🤔', '😡', '❤️'];
+let chatDraft = '', chatSeen = 0;
 const openPl = new Set();
 const RKEY = 'kovcheg-rescue';
 let rescue = null, deputy = null, lostAt = 0;
@@ -274,12 +276,15 @@ function render() {
   const doc = document.scrollingElement || document.documentElement;
   const atBottom = doc.scrollHeight - doc.scrollTop - innerHeight < 80;
   const scroll = window.scrollY;
+  const ae = document.activeElement, chatSel = ae?.id === 'chatIn' ? [ae.selectionStart, ae.selectionEnd] : null;
   if (!net) root.innerHTML = homeScreen();
   else if (!view) root.innerHTML = `${header()}${waitScreen()}`;
   else if (view.phase === 'lobby') root.innerHTML = header() + alertBar() + lobbyScreen();
   else root.innerHTML = header() + alertBar() + gameScreen();
   if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
   else window.scrollTo(0, scroll);
+  const ci = chatSel && $('#chatIn');
+  if (ci) { ci.focus({ preventScroll: true }); ci.setSelectionRange(...chatSel); }
 }
 setInterval(() => { if (net && (!view || status === 'hostlost')) render(); }, 2000); // диагностика, пока ждём ведущего
 
@@ -506,12 +511,15 @@ function gameScreen() {
   if (isHost()) tabs.push(['host', 'Ведущий']);
   if (me().spectator && tab === 'me') tab = 'players';
   const body = { me: meTab, players: playersTab, bunker: bunkerTab, log: logTab, host: hostTab }[tab]?.() ?? '';
+  const lastT = v.log.length ? v.log[v.log.length - 1].t : 0;
+  if (tab === 'log') chatSeen = Math.max(chatSeen, lastT);
+  const unread = v.log.filter(l => l.from && l.from !== v.me && l.t > chatSeen).length;
   return `<div class="pin">${roundPlan()}${stageLine()}<div class="status">
       <span>Раунд ${v.round}/${v.totalRounds}</span><span>Мест: ${v.capacity}</span><span>В игре: ${v.aliveCount}</span>
       ${v.phase === 'game' ? `<span>Изгнать: ${Math.max(0, v.kicksLeft)}</span>` : ''}
     </div></div>
     <main class="${tab === 'log' ? 'chat' : ''}">${actionPanel()}${body}</main>
-    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span></button>`).join('')}</nav>`;
+    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge">${unread > 9 ? '9+' : unread}</i>` : ''}</button>`).join('')}</nav>`;
 }
 
 function meTab() {
@@ -567,12 +575,19 @@ function logTab() {
   const byName = view.players.slice().sort((a, b) => b.name.length - a.name.length);
   const time = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
   return `<div class="feed">${view.log.map(l => {
-    // реплики игроков («Имя раскрывает…», «Имя применяет…») — пузырями, остальное — системные сообщения
+    if (l.from) {
+      const a = view.players.find(x => x.id === l.from) || { id: l.from, name: '?' }, mine = a.id === view.me;
+      const big = /^\p{Extended_Pictographic}(️|‍\p{Extended_Pictographic})*$/u.test(l.text) ? ' emo' : '';
+      return `<div class="msg ${mine ? 'out' : 'in'}">${mine ? '' : ava(a.name, a.id, 'sm')}<div class="bub${big}">${mine ? '' : `<div class="who" style="color:${colorOf(a.id)}">${esc(a.name)}</div>`}${esc(l.text)}<span class="tm">${time(l.t)}</span></div></div>`;
+    }
+    //реплики игроков («Имя раскрывает…», «Имя применяет…») — пузырями, остальное — системные сообщения
     const p = byName.find(x => l.text.startsWith(x.name + ' ') && /^(раскрывает|применяет) /.test(l.text.slice(x.name.length + 1)));
     if (!p) return `<div class="sys">${esc(l.text)} <span class="tm">${time(l.t)}</span></div>`;
     const mine = p.id === view.me, t = l.text.slice(p.name.length + 1);
     return `<div class="msg ${mine ? 'out' : 'in'}">${mine ? '' : ava(p.name, p.id, 'sm')}<div class="bub">${mine ? '' : `<div class="who" style="color:${colorOf(p.id)}">${esc(p.name)}</div>`}${esc(t[0].toUpperCase() + t.slice(1))}<span class="tm">${time(l.t)}</span></div></div>`;
-  }).join('') || '<div class="sys">Пока пусто</div>'}</div>`;
+  }).join('') || '<div class="sys">Пока пусто</div>'}</div>
+    <form class="composer" id="chatF" autocomplete="off"><div class="reacts">${REACTS.map(r => `<button type="button" data-act="react" data-v="${r}">${r}</button>`).join('')}</div>
+      <div class="row"><input id="chatIn" maxlength="200" placeholder="Сообщение" value="${esc(chatDraft)}" enterkeyhint="send"><button class="btn send" aria-label="Отправить">➤</button></div></form>`;
 }
 
 function hostTab() {
@@ -609,6 +624,15 @@ function hostTab() {
 }
 
 // ---------- обработчики ----------
+document.addEventListener('input', e => { if (e.target.id === 'chatIn') chatDraft = e.target.value; });
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'chatF') return;
+  e.preventDefault();
+  const text = chatDraft.trim();
+  if (!text) return;
+  chatDraft = ''; $('#chatIn').value = ''; logJump = true;
+  dispatch({ type: 'chat', text });
+});
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]');
   if (t) { tab = t.dataset.tab; logJump = tab === 'log'; window.scrollTo(0, 0); return render(); }
@@ -642,6 +666,7 @@ document.addEventListener('click', e => {
       return modal(`<p><b>Кому передать роль ведущего?</b><br><span class="small muted">Игра продолжится на его телефоне, вы останетесь игроком${st.hostPlays ? '' : ' (вы без карт — выйдете из партии)'}.</span></p>
         <ul class="chats pick">${list.map(p => `<li data-v="${p.id}">${ava(p.name, p.id, 'sm')}<div class="ci"><b>${esc(p.name)}</b></div></li>`).join('')}</ul>`, handoff);
     }
+    case 'react': return dispatch({ type: 'chat', text: b.dataset.v });
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
     case 'tourSkip': return showTour(-1);

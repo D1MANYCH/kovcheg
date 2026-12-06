@@ -378,6 +378,16 @@ export function handle(st, pid, a) {
 
   switch (a.type) {
     case 'rename': me.name = cleanName(a.name); return;
+    case 'chat': {
+      if (st.phase === 'lobby') throw err('Чат доступен в игре');
+      const text = String(a.text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (!text) return;
+      const now = Date.now();
+      if (now - (me.chatAt || 0) < 1000) throw err('Не так быстро');
+      me.chatAt = now;
+      st.log.push({ t: now, text, from: pid }); if (st.log.length > 300) st.log.shift();
+      return;
+    }
 
     case 'reveal': {
       inGame();
