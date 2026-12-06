@@ -6,6 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
+const VERSION = '3';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -39,7 +40,7 @@ function hostStart(name, hostPlays, restore) {
 
 function onHostMessage(key, msg) {
   if (msg.t === 'hello') {
-    let p = msg.id && st.players.find(x => x.id === msg.id && x.secret === msg.secret);
+    let p = (msg.id && st.players.find(x => x.id === msg.id && x.secret === msg.secret)) || st.players.find(x => x.id === keyToPid.get(key));
     if (!p) {
       if (st.phase !== 'lobby') return net.send(key, { t: 'fatal', msg: 'Игра уже идёт. Дождитесь новой партии.' });
       if (st.players.length >= MAX_PLAYERS) return net.send(key, { t: 'fatal', msg: 'Комната заполнена' });
@@ -195,10 +196,10 @@ function homeScreen() {
       <button class="btn ghost" data-act="create">Создать комнату</button>
     </div>
     <details class="muted small"><summary>Как играть</summary>
-      <p>Один создаёт комнату, остальные вводят код или открывают ссылку. Телефон создателя — сервер: не сворачивайте на нём приложение во время игры.</p>
+      <p>Один создаёт комнату, остальные вводят код или открывают ссылку. Телефон создателя хранит игру: не закрывайте на нём вкладку, пока идёт партия.</p>
       <p>Каждый получает 8 характеристик и 2 спецусловия. В каждом раунде игроки по очереди раскрывают по одной карте (в первом — профессию) и убеждают остальных, что пригодятся в убежище. Потом голосование: кто не попадает. За 5 раундов в бункере должна остаться половина.</p>
-      <p>Если не подключается по мобильной сети — пусть все подключатся к Wi-Fi или точке доступа телефона ведущего.</p>
     </details>
+    <p class="muted small center">Версия ${VERSION}</p>
   </div>`;
 }
 
@@ -398,7 +399,9 @@ document.addEventListener('click', e => {
     case 'resume':
       if (session.role === 'host') { const s = JSON.parse(store.getItem(HKEY)); return hostStart(null, null, s); }
       return clientStart(session.code, session.name);
-    case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => v === 'leave' && confirmModal('Точно выйти?', 'Выйти', () => leave(true)));
+    case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p>
+      <p class="small">Серверы связи: ${(net.brokers?.() || []).map(b => `${esc(b.name)} ${b.ok ? '✅' : '❌'}`).join(' · ') || 'локальный режим'}</p>
+      <p class="muted small">Версия ${VERSION}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => v === 'leave' && confirmModal('Точно выйти?', 'Выйти', () => leave(true)));
     case 'share': {
       const link = b.dataset.link;
       if (navigator.share) navigator.share({ title: 'Ковчег', text: `Заходи в убежище! Код ${view.code}`, url: link }).catch(() => { });
