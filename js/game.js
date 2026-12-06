@@ -470,6 +470,16 @@ function closeVerdict(st) {
   log(st, `Вердикт: ${y > n ? 'команда справится' : y < n ? 'команда не справится' : 'мнения разделились'} (${y} за, ${n} против)`);
 }
 
+// смена ведущего (передача роли или замена пропавшего): новый ведущий играет, старый-наблюдатель выбывает
+export function takeOver(st, pid) {
+  const nu = P(st, pid);
+  if (!nu) throw err('Нет такого игрока');
+  if (!st.hostPlays) { st.players = st.players.filter(p => p.id !== st.hostId); st.hostPlays = true; }
+  st.hostId = pid;
+  st.epoch = (st.epoch || 0) + 1;
+  log(st, `Ведущим стал ${nu.name}`);
+}
+
 function exileManual(st, t) {
   t.alive = false;
   if (st.settings.revealOnExile) for (const k in t.revealed) t.revealed[k] = true;

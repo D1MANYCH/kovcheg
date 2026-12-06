@@ -1,12 +1,12 @@
 import { CATS, CAT_NAME } from './data.js';
-import { createState, addPlayer, handle, viewFor, cleanName, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
-import { HostNet, ClientNet } from './net.js';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
+import { HostNet, ClientNet, cryptoOk } from './net.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '7';
+const VERSION = '8';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -32,6 +32,8 @@ function hostStart(name, hostPlays, restore) {
   session = { role: 'host', code: st.code, id: me.id, name: me.name };
   saveSession();
   net = new HostNet(st.code, {
+    epoch: st.epoch || 0,
+    onMoved: () => { if (!st) return; toast('Роль ведущего передана другому игроку — вы вернулись как игрок'); becomeClient(st.players.find(p => p.id === st.hostId), st.epoch); },
     onMessage: onHostMessage,
     onClose: key => { keyToPid.delete(key); broadcast(); },
     onStatus: s => { if (s !== status) { status = s; render(); } },
@@ -61,12 +63,47 @@ function onHostMessage(key, msg) {
   }
 }
 
+// ---------- заместитель ведущего и передача роли ----------
+// первый по порядку игрок в сети получает копию игры и сможет её продолжить, если телефон ведущего пропадёт
+let deputyKey = null, snapT = null;
+function pickDeputy() {
+  for (const p of st.players) if (p.id !== st.hostId) for (const [k, id] of keyToPid) if (id === p.id) return [k, id];
+  return [null, null];
+}
+function sendSnap() { snapT = null; if (net && st && deputyKey && keyToPid.has(deputyKey)) net.send(deputyKey, { t: 'snap', st }); }
+function handoff(pid) {
+  const key = [...keyToPid].find(([, id]) => id === pid)?.[0];
+  if (!key) return toast('Игрок не в сети');
+  const snap = JSON.parse(JSON.stringify(st));
+  takeOver(snap, pid);
+  net.send(key, { t: 'handoff', st: snap });
+  const meP = snap.players.find(p => p.id === st.hostId);
+  toast('Роль ведущего передана');
+  setTimeout(() => becomeClient(meP, snap.epoch), 1500);
+}
+function becomeClient(meP, epoch) {
+  if (!st || session?.role !== 'host') return; // уже переключились (таймер передачи и сигнал moved могут прийти оба)
+  const code = st.code;
+  net?.destroy(); net = null; store.removeItem(HKEY); st = null; keyToPid.clear(); view = null; status = 'connecting';
+  if (!meP) { session = { name: session.name }; saveSession(); return render(); }
+  session = { role: 'client', code, name: meP.name, id: meP.id, secret: meP.secret, epoch };
+  saveSession();
+  clientStart(code, meP.name);
+}
+function becomeHost(s) {
+  net?.destroy(); net = null; view = null; rescue = null; store.removeItem(RKEY); status = 'connecting';
+  hostStart(null, null, s);
+  toast('Теперь вы ведущий');
+}
+
 function broadcast() {
   store.setItem(HKEY, JSON.stringify(st));
   const on = online();
+  const [dk, dpid] = pickDeputy();
+  if (dk !== deputyKey) { deputyKey = dk; sendSnap(); } else if (!snapT) snapT = setTimeout(sendSnap, 3000);
   for (const [key, pid] of keyToPid) {
     if (!st.players.some(p => p.id === pid)) { net.send(key, { t: 'fatal', msg: 'Вас удалили из комнаты' }); keyToPid.delete(key); continue; }
-    net.send(key, { t: 'state', view: viewFor(st, pid, on) });
+    net.send(key, { t: 'state', view: viewFor(st, pid, on), deputy: dpid });
   }
   const prev = view;
   view = viewFor(st, st.hostId, on);
@@ -80,18 +117,26 @@ function clientStart(code, name) {
   started = Date.now();
   session = { ...(session && session.code === code && session.role === 'client' ? session : {}), role: 'client', code, name };
   saveSession();
+  try { rescue = JSON.parse(store.getItem(RKEY) || 'null'); } catch { rescue = null; }
+  if (rescue?.code !== code) rescue = null;
   net = new ClientNet(code, {
+    epoch: session.epoch || 0,
+    onEpoch: e => { session.epoch = e; saveSession(); },
     onMessage: msg => {
       if (msg.t === 'welcome') { session.id = msg.id; session.secret = msg.secret; saveSession(); }
+      else if (msg.t === 'snap') { rescue = msg.st; store.setItem(RKEY, JSON.stringify(rescue)); }
+      else if (msg.t === 'handoff') becomeHost(msg.st);
       else if (msg.t === 'state') {
         const prev = view;
+        deputy = msg.deputy || null;
+        if (deputy !== msg.view.me && rescue) { rescue = null; store.removeItem(RKEY); }
         view = msg.view; offset = msg.view.now - Date.now();
         notify(prev, view);
         render();
       } else if (msg.t === 'error') toast(msg.msg);
       else if (msg.t === 'fatal') { toast(msg.msg); leave(true); }
     },
-    onStatus: s => { const ch = s !== status; status = s; if (ch || !view) render(); },
+    onStatus: s => { const ch = s !== status; if (s === 'hostlost' && ch) lostAt = Date.now(); status = s; if (ch || !view) render(); },
   });
   net.onConnected = () => net.send({ t: 'hello', name: session.name, id: session.id, secret: session.secret });
   render();
@@ -109,6 +154,7 @@ function leave(keepName) {
   const name = session?.name;
   net?.destroy(); net = null; view = null; st = null; keyToPid.clear();
   if (session?.role === 'host') store.removeItem(HKEY);
+  store.removeItem(RKEY); rescue = null;
   session = keepName ? { name } : { name };
   saveSession();
   history.replaceState(null, '', location.pathname + (qs.has('local') ? '?local' : ''));
@@ -219,6 +265,8 @@ const ICON = {
 const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 let logJump = false, started = Date.now();
 const openPl = new Set();
+const RKEY = 'kovcheg-rescue';
+let rescue = null, deputy = null, lostAt = 0;
 let hostTipHidden = sessionStorage.getItem('kovcheg-tip') === '1';
 
 function render() {
@@ -233,7 +281,7 @@ function render() {
   if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
   else window.scrollTo(0, scroll);
 }
-setInterval(() => { if (net && !view) render(); }, 2000); // диагностика, пока ждём ведущего
+setInterval(() => { if (net && (!view || status === 'hostlost')) render(); }, 2000); // диагностика, пока ждём ведущего
 
 function statusText() {
   return { online: 'в сети', connected: 'подключено', connecting: 'подключение…', reconnecting: 'переподключение…', nohost: 'ведущий не найден', hostlost: 'ведущий не на связи', nonet: 'нет связи с серверами', taken: 'код занят, создайте новую комнату', offline: 'нет связи' }[status] || status;
@@ -250,7 +298,12 @@ function header() {
 
 function alertBar() {
   if (session.role === 'host') return view.phase === 'final' || hostTipHidden ? '' : `<div class="alert">📱 Игра хранится на вашем телефоне. Не сворачивайте её и не гасите экран, иначе у игроков пропадёт связь.<button class="x" data-act="hideTip" aria-label="Скрыть">✕</button></div>`;
-  if (status === 'hostlost') return `<div class="alert warn">Ведущий не на связи — возможно, свернул игру или погас экран. Ждём, всё вернётся само.</div>`;
+  if (status === 'hostlost') {
+    const d = deputy && view.players.find(p => p.id === deputy), sec = Math.round((Date.now() - lostAt) / 1000);
+    if (rescue && deputy === view.me) return `<div class="alert warn"><div>Ведущий не на связи ${sec} с. Если его телефон сел, продолжите игру сами — у вас есть копия партии.
+      ${sec >= 20 ? '<button class="btn sm" data-act="takeover">Стать ведущим</button>' : '<span class="muted">Кнопка появится через несколько секунд.</span>'}</div></div>`;
+    return `<div class="alert warn">Ведущий не на связи — возможно, свернул игру или погас экран. Ждём, всё вернётся само.${d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
+  }
   return '';
 }
 
@@ -278,6 +331,7 @@ function homeScreen() {
   return `<div class="home">
     <div class="hero"><img src="icon.svg" alt="" width="96" height="96"><h1>Ковчег</h1>
       <p class="muted">Катастрофа уже случилась. Мест в убежище — на половину из вас.</p></div>
+    ${cryptoOk() ? '' : '<div class="alert warn">Браузер не поддерживает шифрование связи. Откройте игру по адресу https:// в Chrome, Safari или Firefox последней версии.</div>'}
     <div class="group"><label class="fld"><span>Ваше имя</span><input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Имя"></label></div>
     ${canResume ? `<button class="btn" data-act="resume">Вернуться в комнату ${esc(saved)}</button>` : ''}
     <div class="cap">Войти в комнату</div>
@@ -537,6 +591,7 @@ function hostTab() {
       <button class="btn ghost" data-act="capacity" data-d="1">Мест +1</button>
       <button class="btn ghost" data-act="capacity" data-d="-1">Мест −1</button>
       ${g ? '<button class="btn warn" data-act="finish">Закончить игру</button>' : ''}
+      <button class="btn ghost" data-act="handoff">Передать роль ведущего</button>
       <button class="btn warn" data-act="lobby">В лобби (новая партия)</button>
     </div>
     ${v.hostPlays ? '<p class="muted small">Вы играете, поэтому чужие скрытые карты вам не видны. Заменять их можно вслепую.</p>' : ''}</div>
@@ -580,6 +635,13 @@ document.addEventListener('click', e => {
       if (session.role === 'host') { const s = JSON.parse(store.getItem(HKEY)); return hostStart(null, null, s); }
       return clientStart(session.code, session.name);
     case 'cancel': return leave(true);
+    case 'takeover': return confirmModal('Продолжить игру с этого телефона? Вы станете ведущим, остальные переподключатся к вам.', 'Стать ведущим', () => { const s = rescue; if (!s) return toast('Нет копии игры'); takeOver(s, session.id); becomeHost(s); });
+    case 'handoff': {
+      const list = st.players.filter(p => p.id !== st.hostId && [...keyToPid.values()].includes(p.id));
+      if (!list.length) return toast('Нет игроков в сети');
+      return modal(`<p><b>Кому передать роль ведущего?</b><br><span class="small muted">Игра продолжится на его телефоне, вы останетесь игроком${st.hostPlays ? '' : ' (вы без карт — выйдете из партии)'}.</span></p>
+        <ul class="chats pick">${list.map(p => `<li data-v="${p.id}">${ava(p.name, p.id, 'sm')}<div class="ci"><b>${esc(p.name)}</b></div></li>`).join('')}</ul>`, handoff);
+    }
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
     case 'tourSkip': return showTour(-1);
