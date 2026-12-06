@@ -482,7 +482,7 @@ export function viewFor(st, pid, online = {}) {
   return {
     me: pid, now: Date.now(), code: st.code, phase: st.phase, hostId: st.hostId, hostPlays: st.hostPlays,
     settings: st.settings, players: ps, log: st.log.slice(-120),
-    round: st.round, totalRounds: st.totalRounds, kicksLeft: st.phase === 'game' ? kicksLeft(st) : 0,
+    round: st.round, totalRounds: st.totalRounds, schedule: st.schedule || null, kicksLeft: st.phase === 'game' ? kicksLeft(st) : 0,
     stage: st.stage, order: st.order, speaker: st.speaker, turnRevealed: st.turnRevealed, timerEnd: st.timerEnd,
     capacity: st.phase === 'lobby' ? null : capacity(st), aliveCount: alive(st).length,
     vote: st.vote ? {
