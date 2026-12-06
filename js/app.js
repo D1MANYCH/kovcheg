@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '5';
+const VERSION = '6';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -68,8 +68,10 @@ function broadcast() {
     if (!st.players.some(p => p.id === pid)) { net.send(key, { t: 'fatal', msg: 'Вас удалили из комнаты' }); keyToPid.delete(key); continue; }
     net.send(key, { t: 'state', view: viewFor(st, pid, on) });
   }
+  const prev = view;
   view = viewFor(st, st.hostId, on);
   offset = 0;
+  notify(prev, view);
   render();
 }
 
@@ -114,18 +116,62 @@ function leave(keepName) {
 }
 
 // ---------- уведомления ----------
+const SOUND = 'kovcheg-sound';
+let soundOn = localStorage.getItem(SOUND) !== '0', actx = null;
+// короткие сигналы через WebAudio, без файлов; звук разрешается после первого касания
+function beep(notes) {
+  if (!soundOn) return;
+  try {
+    actx ||= new (window.AudioContext || window.webkitAudioContext)();
+    let t = actx.currentTime + 0.02;
+    for (const [f, d] of notes) {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.start(t); o.stop(t + d + 0.02); t += d + 0.05;
+    }
+  } catch { }
+}
+document.addEventListener('pointerdown', () => { if (soundOn && actx?.state === 'suspended') actx.resume(); else if (soundOn && !actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch { } } }, { passive: true });
+const SIG = {
+  turn: { notes: [[660, .12], [880, .2]], vib: [200, 80, 200], text: 'Ваш ход' },
+  vote: { notes: [[523, .15], [523, .15], [784, .25]], vib: [300], text: 'Голосование началось' },
+  hurry: { notes: [[988, .08], [988, .08]], vib: [80, 60, 80], text: 'Осталось 10 секунд' },
+};
+function signal(k) { const s = SIG[k]; beep(s.notes); if (soundOn) navigator.vibrate?.(s.vib); window.__signals?.push(k); }
+const myTurnIn = x => (x.stage === 'reveal' || x.stage === 'justify') && x.order[x.speaker] === x.me;
 function notify(prev, v) {
-  if (!prev) return;
-  const myTurnNow = v.stage === 'reveal' && v.order[v.speaker] === v.me;
-  const myTurnBefore = prev.stage === 'reveal' && prev.order[prev.speaker] === prev.me && prev.speaker === v.speaker && prev.round === v.round;
-  if ((myTurnNow && !myTurnBefore) || (v.stage === 'vote' && prev.stage !== 'vote')) navigator.vibrate?.(200);
+  if (!prev || !v || v.phase !== 'game') return;
+  const before = prev.phase === 'game' && myTurnIn(prev) && prev.speaker === v.speaker && prev.round === v.round && prev.stage === v.stage;
+  if (myTurnIn(v) && !before) { signal('turn'); toast(SIG.turn.text); }
+  else if (v.stage === 'vote' && prev.stage !== 'vote') { signal('vote'); toast(SIG.vote.text); }
+}
+let hurried = '';
+function checkHurry() {
+  if (!view?.timerEnd || view.phase !== 'game' || !myTurnIn(view)) return;
+  const left = (view.timerEnd - (Date.now() + offset)) / 1000, key = `${view.round}-${view.stage}-${view.speaker}-${view.timerEnd}`;
+  if (left <= 10 && left > 0 && hurried !== key) { hurried = key; signal('hurry'); }
 }
 
 let wakeLock = null;
 async function keepAwake() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && net) keepAwake(); });
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (!net) return;
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  keepAwake();
+  net.wake?.();
+  if (session?.role === 'host' && st) {
+    broadcast();
+    if (hiddenAt && Date.now() - hiddenAt > 3000) toast('Игра была свёрнута — игроки на это время теряли связь');
+  }
+  hiddenAt = 0;
+});
+window.addEventListener('online', () => net?.wake?.());
+// ведущий случайно закрывает вкладку — браузер переспросит
+window.addEventListener('beforeunload', e => { if (session?.role === 'host' && net && view && view.phase === 'game') { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- UI-утилиты ----------
 let toastT;
@@ -156,7 +202,7 @@ function timerTxt() {
   const s = Math.max(0, Math.round((view.timerEnd - (Date.now() + offset)) / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-setInterval(() => { const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
+setInterval(() => { checkHurry(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
 
 // ---------- экраны ----------
 const AVA = ['#e57373', '#ef9a50', '#9b87e0', '#5fb85a', '#3fb0bd', '#4f95dd', '#de6fa6'];
@@ -173,6 +219,7 @@ const ICON = {
 const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 let logJump = false, started = Date.now();
 const openPl = new Set();
+let hostTipHidden = sessionStorage.getItem('kovcheg-tip') === '1';
 
 function render() {
   const root = $('#app');
@@ -181,15 +228,15 @@ function render() {
   const scroll = window.scrollY;
   if (!net) root.innerHTML = homeScreen();
   else if (!view) root.innerHTML = `${header()}${waitScreen()}`;
-  else if (view.phase === 'lobby') root.innerHTML = header() + lobbyScreen();
-  else root.innerHTML = header() + gameScreen();
+  else if (view.phase === 'lobby') root.innerHTML = header() + alertBar() + lobbyScreen();
+  else root.innerHTML = header() + alertBar() + gameScreen();
   if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
   else window.scrollTo(0, scroll);
 }
 setInterval(() => { if (net && !view) render(); }, 2000); // диагностика, пока ждём ведущего
 
 function statusText() {
-  return { online: 'в сети', connected: 'подключено', connecting: 'подключение…', reconnecting: 'переподключение…', nohost: 'ведущий не найден', nonet: 'нет связи с серверами', taken: 'код занят, создайте новую комнату', offline: 'нет связи' }[status] || status;
+  return { online: 'в сети', connected: 'подключено', connecting: 'подключение…', reconnecting: 'переподключение…', nohost: 'ведущий не найден', hostlost: 'ведущий не на связи', nonet: 'нет связи с серверами', taken: 'код занят, создайте новую комнату', offline: 'нет связи' }[status] || status;
 }
 const isOk = () => status === 'online' || status === 'connected';
 
@@ -199,6 +246,12 @@ function header() {
   return `<header class="bar"><span class="ava room">${esc(String(session.code || '').slice(0, 2))}</span>
     <div class="ttl"><b>Ковчег · ${esc(session.code)}</b><span class="sub ${ok ? 'ok' : 'warn'}"><span class="dot ${ok ? 'ok' : 'bad'}"></span>${esc(sub)}</span></div>
     <button class="icon" data-act="menu" aria-label="Меню">⋮</button></header>`;
+}
+
+function alertBar() {
+  if (session.role === 'host') return view.phase === 'final' || hostTipHidden ? '' : `<div class="alert">📱 Игра хранится на вашем телефоне. Не сворачивайте её и не гасите экран, иначе у игроков пропадёт связь.<button class="x" data-act="hideTip" aria-label="Скрыть">✕</button></div>`;
+  if (status === 'hostlost') return `<div class="alert warn">Ведущий не на связи — возможно, свернул игру или погас экран. Ждём, всё вернётся само.</div>`;
+  return '';
 }
 
 function diagCard() {
@@ -241,6 +294,10 @@ function homeScreen() {
   </div>`;
 }
 
+function qrSvg(text) {
+  try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch { return ''; }
+}
+
 function tags(p) {
   return `${p.isHost ? '<span class="tag">ведущий</span>' : ''}${p.spectator ? '<span class="tag">без карт</span>' : ''}${p.id === view.me ? '<span class="tag you">вы</span>' : ''}`;
 }
@@ -252,7 +309,8 @@ function lobbyScreen() {
   return `<main>
     <div class="group center invite">
       <div class="muted small">Код комнаты</div><div class="bigcode">${esc(view.code)}</div>
-      <button class="btn" data-act="share" data-link="${esc(link)}">Пригласить</button>
+      <div class="qr">${qrSvg(link)}</div><div class="muted small">Наведите камеру телефона</div>
+      <button class="btn" data-act="share" data-link="${esc(link)}">Пригласить ссылкой</button>
     </div>
     <div class="cap">Игроки · ${n}</div>
     <ul class="chats group">${ps.map(p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${tags(p)}</div>
@@ -506,9 +564,14 @@ document.addEventListener('click', e => {
       if (session.role === 'host') { const s = JSON.parse(store.getItem(HKEY)); return hostStart(null, null, s); }
       return clientStart(session.code, session.name);
     case 'cancel': return leave(true);
+    case 'hideTip': hostTipHidden = true; sessionStorage.setItem('kovcheg-tip', '1'); return render();
     case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p>
+      <button class="btn ghost" data-v="sound">${soundOn ? '🔔 Звук и вибрация: вкл' : '🔕 Звук и вибрация: выкл'}</button>
       ${diagCard() || '<p class="small muted">Локальный режим</p>'}
-      <p class="muted small">Версия ${VERSION}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => v === 'leave' && confirmModal('Точно выйти?', 'Выйти', () => leave(true)));
+      <p class="muted small">Версия ${VERSION}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => {
+      if (v === 'sound') { soundOn = !soundOn; localStorage.setItem(SOUND, soundOn ? '1' : '0'); if (soundOn) signal('turn'); return toast(soundOn ? 'Звук включён' : 'Звук выключен'); }
+      if (v === 'leave') confirmModal('Точно выйти?', 'Выйти', () => leave(true));
+    });
     case 'share': {
       const link = b.dataset.link;
       if (navigator.share) navigator.share({ title: 'Ковчег', text: `Заходи в убежище! Код ${view.code}`, url: link }).catch(() => { });
