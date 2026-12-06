@@ -143,6 +143,7 @@ function startGame(st) {
   const ps = players(st);
   if (ps.length < MIN_PLAYERS) throw err(`Нужно минимум ${MIN_PLAYERS} игрока`);
   st.decks = newDecks();
+  st.verdict = null;
   st.phase = 'game';
   st.log = [];
   st.startCount = ps.length;
@@ -277,6 +278,7 @@ function proceedRound(st) {
 
 function finish(st) {
   st.phase = 'final';
+  st.verdict = { votes: {}, closed: false };
   st.stage = null;
   st.timerEnd = null;
   st.vote = null;
@@ -290,6 +292,7 @@ function backToLobby(st) {
   st.round = 0;
   st.vote = null;
   st.lastResult = null;
+  st.verdict = null;
   st.timerEnd = null;
   for (const p of st.players) { p.alive = true; p.cards = {}; p.revealed = {}; p.specials = []; }
 }
@@ -409,6 +412,16 @@ export function handle(st, pid, a) {
       return;
     }
     case 'special': useSpecial(st, me, a.idx, a.target); return;
+    case 'verdict': {
+      // финал: все игроки (и изгнанные) решают, справится ли команда с испытанием
+      if (st.phase !== 'final' || !st.verdict) throw err('Игра ещё идёт');
+      if (st.verdict.closed) throw err('Итог уже подведён');
+      if (!players(st).some(p => p.id === pid)) throw err('Ведущий без карт не голосует');
+      st.verdict.votes[pid] = a.v === 'yes' ? 'yes' : 'no';
+      if (players(st).every(p => st.verdict.votes[p.id])) closeVerdict(st);
+      return;
+    }
+    case 'closeVerdict': needHost(); if (st.phase !== 'final' || !st.verdict || st.verdict.closed) throw err('Нечего подводить'); closeVerdict(st); return;
 
     // ---- ведущий ----
     case 'start': needHost(); if (st.phase === 'game') throw err('Уже идёт'); startGame(st); return;
@@ -449,6 +462,12 @@ export function handle(st, pid, a) {
     case 'lobby': needHost(); backToLobby(st); return;
     default: throw err('Неизвестное действие');
   }
+}
+
+function closeVerdict(st) {
+  st.verdict.closed = true;
+  const vs = Object.values(st.verdict.votes), y = vs.filter(x => x === 'yes').length, n = vs.length - y;
+  log(st, `Вердикт: ${y > n ? 'команда справится' : y < n ? 'команда не справится' : 'мнения разделились'} (${y} за, ${n} против)`);
 }
 
 function exileManual(st, t) {
@@ -494,5 +513,11 @@ export function viewFor(st, pid, online = {}) {
     catastrophe: st.catastrophe,
     bunker: st.bunker ? { area: st.bunker.area, months: st.bunker.months, features: st.bunker.features.slice(0, st.bunker.open), total: st.bunker.features.length } : null,
     threat: (st.phase === 'final' || omniscient) ? st.threat : null,
+    startCount: st.startCount || null,
+    verdict: st.verdict ? {
+      yes: Object.values(st.verdict.votes).filter(x => x === 'yes').length, no: Object.values(st.verdict.votes).filter(x => x === 'no').length,
+      total: players(st).length, mine: st.verdict.votes[pid] || null, closed: st.verdict.closed,
+      votes: st.verdict.closed ? { ...st.verdict.votes } : null,
+    } : null,
   };
 }
