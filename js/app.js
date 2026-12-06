@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '13';
+const VERSION = '14';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -22,15 +22,18 @@ const normCode = c => Array.from(String(c || '').trim().toUpperCase(), ch => LAT
 function genCode() { const a = 'АБВГДЕЖИКЛМНПРСТУФХЦЧШЭЮЯ'; return Array.from({ length: 4 }, () => a[Math.floor(Math.random() * a.length)]).join(''); }
 const online = () => Object.fromEntries([...keyToPid.values()].map(id => [id, true]));
 
-function hostStart(name, hostPlays, restore) {
-  if (restore) st = restore;
+function hostStart(name, hostPlays, restore, test) {
+  if (restore) { st = restore; resume(st); }
   else {
     const code = genCode();
     st = createState(code, 'h' + Math.random().toString(36).slice(2, 8), name, hostPlays);
+    if (test) { st.test = true; for (let i = 0; i < 5; i++) addBot(); }
   }
   const me = st.players.find(p => p.id === st.hostId);
   session = { role: 'host', code: st.code, id: me.id, name: me.name };
   saveSession();
+  viewAs = null;
+  if (st.test) { net = { send() { }, drop() { }, destroy() { }, brokers: () => [] }; status = 'online'; return broadcast(); }
   net = new HostNet(st.code, {
     epoch: st.epoch || 0,
     onMoved: () => { if (!st) return; toast('Роль ведущего передана другому игроку — вы вернулись как игрок'); becomeClient(st.players.find(p => p.id === st.hostId), st.epoch); },
@@ -96,8 +99,53 @@ function becomeHost(s) {
   toast('Теперь вы ведущий');
 }
 
+// ---------- тестовый режим: одна вкладка, боты, просмотр глазами любого игрока ----------
+const BOTS = ['Анна', 'Борис', 'Вера', 'Глеб', 'Дина', 'Егор', 'Жанна', 'Захар', 'Ирина', 'Кирилл', 'Лиза', 'Марк', 'Нина', 'Олег', 'Полина'];
+let viewAs = null, botsAuto = true, botT = null;
+function addBot() {
+  if (st.players.length >= MAX_PLAYERS) return toast('Комната заполнена');
+  const used = new Set(st.players.map(p => p.name));
+  addPlayer(st, BOTS.find(n => !used.has(n)) || 'Бот ' + st.players.length);
+}
+function botAct() {
+  botT = null;
+  if (!st?.test || !botsAuto || st.paused) return;
+  const me = viewAs || st.hostId;
+  const bot = id => id !== me;
+  const P = id => st.players.find(p => p.id === id);
+  const pickOf = a => a[Math.floor(Math.random() * a.length)];
+  let pid = null, a = null;
+  if (st.phase === 'game' && (st.stage === 'reveal' || st.stage === 'justify')) {
+    const cur = st.order[st.speaker];
+    if (cur && bot(cur)) {
+      pid = cur;
+      const p = P(cur), hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]);
+      if (st.stage === 'reveal' && !st.turnRevealed && hidden.length) a = { type: 'reveal', cat: st.round === 1 && !p.revealed.prof ? 'prof' : pickOf(hidden) };
+      else a = { type: 'endTurn' };
+    }
+  } else if (st.phase === 'game' && st.stage === 'vote') {
+    const p = st.players.find(p => bot(p.id) && p.alive && !st.vote.votes[p.id] && !st.flags.blocked[p.id] && st.vote.candidates.some(c => c !== p.id));
+    if (p) { pid = p.id; a = { type: 'vote', target: pickOf(st.vote.candidates.filter(c => c !== p.id)) }; }
+  } else if (st.phase === 'final' && st.verdict && !st.verdict.closed) {
+    const p = st.players.find(p => bot(p.id) && !st.verdict.votes[p.id]);
+    if (p) { pid = p.id; a = { type: 'verdict', v: Math.random() < 0.5 ? 'yes' : 'no' }; }
+  }
+  if (!a) return;
+  try { handle(st, pid, a); } catch (e) { console.warn('бот', e.message); return; }
+  broadcast();
+}
+
 function broadcast() {
   store.setItem(HKEY, JSON.stringify(st));
+  if (st.test) {
+    if (viewAs && !st.players.some(p => p.id === viewAs)) viewAs = null;
+    const prev = view;
+    view = viewFor(st, viewAs || st.hostId, Object.fromEntries(st.players.map(p => [p.id, true])));
+    offset = 0;
+    if (prev?.me === view.me) notify(prev, view);
+    if (botsAuto && !botT) botT = setTimeout(botAct, 900);
+    return render();
+  }
   const on = online();
   const [dk, dpid] = pickDeputy();
   if (dk !== deputyKey) { deputyKey = dk; sendSnap(); } else if (!snapT) snapT = setTimeout(sendSnap, 3000);
@@ -144,7 +192,7 @@ function clientStart(code, name) {
 
 function dispatch(a) {
   if (session.role === 'host') {
-    try { handle(st, st.hostId, a); } catch (e) { toast(e.user ? e.message : 'Ошибка'); if (!e.user) console.error(e); }
+    try { handle(st, viewAs || st.hostId, a); } catch (e) { toast(e.user ? e.message : 'Ошибка'); if (!e.user) console.error(e); }
     broadcast();
   } else net.send({ t: 'act', a });
 }
@@ -152,7 +200,7 @@ function dispatch(a) {
 function saveSession() { store.setItem(SKEY, JSON.stringify(session)); }
 function leave(keepName) {
   const name = session?.name;
-  net?.destroy(); net = null; view = null; st = null; keyToPid.clear();
+  net?.destroy(); net = null; view = null; st = null; keyToPid.clear(); viewAs = null;
   if (session?.role === 'host') store.removeItem(HKEY);
   store.removeItem(RKEY); rescue = null;
   session = keepName ? { name } : { name };
@@ -227,7 +275,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('online', () => net?.wake?.());
 // ведущий случайно закрывает вкладку — браузер переспросит
-window.addEventListener('beforeunload', e => { if (session?.role === 'host' && net && view && view.phase === 'game') { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if (session?.role === 'host' && net && view && view.phase === 'game' && !st?.test) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- UI-утилиты ----------
 let toastT;
@@ -289,8 +337,8 @@ function render() {
   const ae = document.activeElement, chatSel = ae?.id === 'chatIn' ? [ae.selectionStart, ae.selectionEnd] : null;
   if (!net) root.innerHTML = homeScreen();
   else if (!view) root.innerHTML = `${header()}${waitScreen()}`;
-  else if (view.phase === 'lobby') root.innerHTML = header() + alertBar() + lobbyScreen();
-  else root.innerHTML = header() + alertBar() + gameScreen();
+  else if (view.phase === 'lobby') root.innerHTML = header() + testBar() + alertBar() + lobbyScreen();
+  else root.innerHTML = header() + testBar() + alertBar() + gameScreen();
   if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
   else window.scrollTo(0, scroll);
   const ci = chatSel && $('#chatIn');
@@ -335,6 +383,13 @@ function diagCard() {
     ${hint ? `<p class="small hint">${hint}</p>` : ''}</div>`;
 }
 
+function testBar() {
+  if (!st?.test) return '';
+  return `<div class="testbar"><label>👁 Смотреть как <select id="tAs">${st.players.map(p => `<option value="${p.id}"${p.id === (viewAs || st.hostId) ? ' selected' : ''}>${esc(p.name)}${p.id === st.hostId ? ' (ведущий)' : ''}</option>`).join('')}</select></label>
+    <label><input type="checkbox" id="tAuto" ${botsAuto ? 'checked' : ''}> Боты ходят сами</label>
+    ${st.phase === 'lobby' ? '<button class="btn sm ghost" data-act="addBot">+ бот</button>' : '<button class="btn sm ghost" data-act="botStep">Ход бота</button>'}</div>`;
+}
+
 function waitScreen() {
   return `<main class="chat"><div class="sys">${esc(statusText())}</div>${diagCard()}
     <button class="btn ghost" data-act="cancel">Отменить</button></main>`;
@@ -356,7 +411,7 @@ function homeScreen() {
     <div class="group act"><div class="ah"><b>Новая игра</b><span class="muted small">Вы станете ведущим</span></div>
       <button class="btn${room ? ' ghost' : ''}" data-act="create">Создать комнату</button>
       <label class="row small muted"><input type="checkbox" id="spect"> Только веду игру, без своих карт</label></div>
-    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <button class="lnk" data-act="theme">Тема: ${THEME_NAME[theme]}</button> · <span class="muted">версия ${VERSION}</span></p>
+    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <button class="lnk" data-act="test">Тестовый режим</button> · <button class="lnk" data-act="theme">Тема: ${THEME_NAME[theme]}</button> · <span class="muted">версия ${VERSION}</span></p>
   </div>`;
 }
 
@@ -639,6 +694,10 @@ function hostTab() {
 
 // ---------- обработчики ----------
 document.addEventListener('input', e => { if (e.target.id === 'chatIn') chatDraft = e.target.value; });
+document.addEventListener('change', e => {
+  if (e.target.id === 'tAs') { viewAs = e.target.value === st.hostId ? null : e.target.value; openAdmin = null; return broadcast(); }
+  if (e.target.id === 'tAuto') { botsAuto = e.target.checked; return broadcast(); }
+});
 document.addEventListener('submit', e => {
   if (e.target.id !== 'chatF') return;
   e.preventDefault();
@@ -661,6 +720,13 @@ document.addEventListener('click', e => {
       const go = () => { store.removeItem(HKEY); hostStart(name(), !$('#spect').checked); };
       return saved ? confirmModal('Старая комната будет закрыта. Продолжить?', 'Создать новую', go) : go();
     }
+    case 'test': {
+      const saved = store.getItem(HKEY);
+      const go = () => { store.removeItem(HKEY); hostStart(name(), true, null, true); toast('Тестовый режим: сеть выключена, остальные — боты'); };
+      return saved ? confirmModal('Старая комната будет закрыта. Продолжить?', 'Начать тест', go) : go();
+    }
+    case 'addBot': addBot(); return broadcast();
+    case 'botStep': { const was = botsAuto; botsAuto = true; clearTimeout(botT); botAct(); botsAuto = was; return; }
     case 'join': {
       const code = normCode($('#code').value);
       if (!$('#name').value.trim()) return toast('Введите имя');
