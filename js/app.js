@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '9';
+const VERSION = '10';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -334,19 +334,18 @@ function homeScreen() {
   const room = normCode(qs.get('room'));
   const canResume = saved && (session.role === 'client' || store.getItem(HKEY));
   return `<div class="home">
-    <div class="hero"><img src="icon.svg" alt="" width="96" height="96"><h1>Ковчег</h1>
+    <div class="hero"><img src="icon.svg" alt="" width="88" height="88"><h1>Ковчег</h1>
       <p class="muted">Катастрофа уже случилась. Мест в убежище — на половину из вас.</p></div>
     ${cryptoOk() ? '' : '<div class="alert warn">Браузер не поддерживает шифрование связи. Откройте игру по адресу https:// в Chrome, Safari или Firefox последней версии.</div>'}
-    <div class="group"><label class="fld"><span>Ваше имя</span><input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Имя"></label></div>
-    ${canResume ? `<button class="btn" data-act="resume">Вернуться в комнату ${esc(saved)}</button>` : ''}
-    <div class="cap">Войти в комнату</div>
-    <div class="group"><label class="fld"><span>Код комнаты</span><input id="code" maxlength="4" value="${esc(room)}" placeholder="АБВГ" autocapitalize="characters" autocomplete="off"></label>
-      <button class="btn" data-act="join">Войти</button></div>
-    <div class="cap">Новая игра</div>
-    <div class="group"><label class="row"><input type="checkbox" id="spect"> Я только веду игру, без своих карт</label>
-      <button class="btn ghost" data-act="create">Создать комнату</button></div>
-    <button class="btn ghost" data-act="tour">Как играть — 4 коротких экрана</button>
-    <p class="muted small center">Версия ${VERSION}</p>
+    <div class="group"><label class="fld"><span>Ваше имя</span><input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Как вас называть в игре"></label></div>
+    ${canResume ? `<button class="btn resume" data-act="resume">↩ Вернуться в комнату ${esc(saved)}</button>` : ''}
+    <div class="group act${room ? ' on' : ''}"><div class="ah"><b>Войти в комнату</b><span class="muted small">Код скажет ведущий</span></div>
+      <div class="jrow"><input id="code" maxlength="4" value="${esc(room)}" placeholder="АБВГ" autocapitalize="characters" autocomplete="off" aria-label="Код комнаты">
+      <button class="btn" data-act="join">Войти</button></div></div>
+    <div class="group act"><div class="ah"><b>Новая игра</b><span class="muted small">Вы станете ведущим</span></div>
+      <button class="btn${room ? ' ghost' : ''}" data-act="create">Создать комнату</button>
+      <label class="row small muted"><input type="checkbox" id="spect"> Только веду игру, без своих карт</label></div>
+    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <span class="muted">версия ${VERSION}</span></p>
   </div>`;
 }
 

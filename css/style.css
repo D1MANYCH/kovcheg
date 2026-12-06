@@ -22,7 +22,17 @@ label.row{display:flex;align-items:center;gap:6px}
 .muted{color:var(--muted)}.small{font-size:14px}.center{text-align:center}
 .r{margin-left:auto}
 .home{max-width:460px;margin:0 auto;padding:16px}
-.hero{text-align:center;padding:24px 0 8px}.hero img{border-radius:50%}
+.hero{text-align:center;padding:24px 0 8px}.hero img{border-radius:22%;box-shadow:0 6px 18px #2373cf40}
+.home .act .ah{display:flex;flex-direction:column;gap:1px;margin-bottom:8px}
+.home .act .btn{margin:0}
+.home .act label.row{margin-top:10px}.home .act label.row input{width:auto;margin:0}
+.home .act.on{box-shadow:0 0 0 2px var(--acc)}
+.jrow{display:flex;gap:8px}
+.jrow input{flex:1;min-width:0;font:inherit;font-size:20px;font-weight:600;letter-spacing:.3em;text-align:center;text-transform:uppercase;color:var(--text);background:var(--input);border:1px solid var(--line);border-radius:12px;padding:10px}
+.jrow .btn{width:auto;padding:12px 22px}
+.btn.resume{margin:12px 0}
+.foot{text-align:center;margin:18px 0 8px}
+.lnk{background:none;border:0;padding:0;font:inherit;color:var(--acc);font-weight:600;cursor:pointer}
 .hero h1{font-size:28px;margin:12px 0 4px}
 main{max-width:640px;margin:0 auto;padding:8px 10px}
 /* шапка как у чата */
