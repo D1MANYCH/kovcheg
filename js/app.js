@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '3';
+const VERSION = '4';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -17,6 +17,8 @@ let openAdmin = null;
 const keyToPid = new Map();
 
 // ---------- хост ----------
+const LAT = { A: 'А', B: 'В', E: 'Е', K: 'К', M: 'М', H: 'Н', P: 'Р', C: 'С', T: 'Т', X: 'Х', Y: 'У', O: 'О' };
+const normCode = c => Array.from(String(c || '').trim().toUpperCase(), ch => LAT[ch] || ch).join('').replace(/Ё/g, 'Е');
 function genCode() { const a = 'АБВГДЕЖИКЛМНПРСТУФХЦЧШЭЮЯ'; return Array.from({ length: 4 }, () => a[Math.floor(Math.random() * a.length)]).join(''); }
 const online = () => Object.fromEntries([...keyToPid.values()].map(id => [id, true]));
 
@@ -32,7 +34,7 @@ function hostStart(name, hostPlays, restore) {
   net = new HostNet(st.code, {
     onMessage: onHostMessage,
     onClose: key => { keyToPid.delete(key); broadcast(); },
-    onStatus: s => { status = s; render(); },
+    onStatus: s => { if (s !== status) { status = s; render(); } },
   });
   keepAwake();
   broadcast();
@@ -73,6 +75,7 @@ function broadcast() {
 
 // ---------- клиент ----------
 function clientStart(code, name) {
+  started = Date.now();
   session = { ...(session && session.code === code && session.role === 'client' ? session : {}), role: 'client', code, name };
   saveSession();
   net = new ClientNet(code, {
@@ -86,7 +89,7 @@ function clientStart(code, name) {
       } else if (msg.t === 'error') toast(msg.msg);
       else if (msg.t === 'fatal') { toast(msg.msg); leave(true); }
     },
-    onStatus: s => { status = s; render(); },
+    onStatus: s => { const ch = s !== status; status = s; if (ch || !view) render(); },
   });
   net.onConnected = () => net.send({ t: 'hello', name: session.name, id: session.id, secret: session.secret });
   render();
@@ -156,46 +159,80 @@ function timerTxt() {
 setInterval(() => { const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
 
 // ---------- экраны ----------
+const AVA = ['#e57373', '#ef9a50', '#9b87e0', '#5fb85a', '#3fb0bd', '#4f95dd', '#de6fa6'];
+const colorOf = key => { let h = 7; for (const ch of String(key)) h = (h * 31 + ch.codePointAt(0)) >>> 0; return AVA[h % AVA.length]; };
+const initials = n => { const w = String(n || '?').trim().split(/\s+/); return ((w[0]?.[0] || '?') + (w[1]?.[0] || '')).toUpperCase(); };
+const ava = (name, key, cls = '') => `<span class="ava ${cls}" style="background:${colorOf(key || name)}">${esc(initials(name))}</span>`;
+const ICON = {
+  me: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  players: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M15.5 4.6a3.5 3.5 0 0 1 0 6.8M17.5 14a6.5 6.5 0 0 1 4 6"/>',
+  bunker: '<path d="M3 11 12 4l9 7M5 9.5V20h14V9.5M10 20v-5h4v5"/>',
+  log: '<path d="M4 5h16v11H9l-5 4Z"/>',
+  host: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+};
+const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
+let logJump = false, started = Date.now();
+
 function render() {
   const root = $('#app');
+  const doc = document.scrollingElement || document.documentElement;
+  const atBottom = doc.scrollHeight - doc.scrollTop - innerHeight < 80;
   const scroll = window.scrollY;
   if (!net) root.innerHTML = homeScreen();
-  else if (!view) root.innerHTML = `${header()}<div class="center muted">${statusText()}…</div>`;
+  else if (!view) root.innerHTML = `${header()}${waitScreen()}`;
   else if (view.phase === 'lobby') root.innerHTML = header() + lobbyScreen();
   else root.innerHTML = header() + gameScreen();
-  window.scrollTo(0, scroll);
+  if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
+  else window.scrollTo(0, scroll);
 }
+setInterval(() => { if (net && !view) render(); }, 2000); // диагностика, пока ждём ведущего
 
 function statusText() {
-  return { online: 'В сети', connected: 'Подключено', connecting: 'Подключение', reconnecting: 'Переподключение', nohost: 'Комната не найдена — ведущий не в сети', taken: 'Код занят, создайте новую комнату', offline: 'Нет связи' }[status] || status;
+  return { online: 'в сети', connected: 'подключено', connecting: 'подключение…', reconnecting: 'переподключение…', nohost: 'ведущий не найден', nonet: 'нет связи с серверами', taken: 'код занят, создайте новую комнату', offline: 'нет связи' }[status] || status;
 }
+const isOk = () => status === 'online' || status === 'connected';
 
 function header() {
-  const ok = status === 'online' || status === 'connected';
-  return `<header><b class="logo">КОВЧЕГ</b><span class="code">${esc(session.code)}</span>
-    <span class="dot ${ok ? 'ok' : 'bad'}" title="${esc(statusText())}"></span>
-    <button class="icon" data-act="menu">⋯</button></header>
-    ${ok ? '' : `<div class="banner">${esc(statusText())}</div>`}`;
+  const ok = isOk();
+  const sub = ok ? (view ? `${view.players.filter(p => p.online).length} в сети` : 'в сети') : statusText();
+  return `<header class="bar"><span class="ava room">${esc(String(session.code || '').slice(0, 2))}</span>
+    <div class="ttl"><b>Ковчег · ${esc(session.code)}</b><span class="sub ${ok ? 'ok' : 'warn'}"><span class="dot ${ok ? 'ok' : 'bad'}"></span>${esc(sub)}</span></div>
+    <button class="icon" data-act="menu" aria-label="Меню">⋮</button></header>`;
+}
+
+function diagCard() {
+  const bs = net?.brokers?.() || [];
+  if (!bs.length) return '';
+  const up = bs.some(b => b.ok);
+  let hint = '';
+  if (status === 'nonet' || (!up && Date.now() - started > 10000)) hint = 'Ни один сервер связи не отвечает — сеть блокирует подключение. Переключитесь между Wi‑Fi и мобильным интернетом, включите или выключите VPN, отключите экономию трафика.';
+  else if (status === 'nohost') hint = 'Серверы доступны, но ведущий не отвечает. Проверьте код (4 русские буквы). У ведущего игра должна быть открыта на экране. Сравните серверы с меню «⋮» у ведущего — нужен хотя бы один общий зелёный.';
+  return `<div class="cap">Серверы связи</div><div class="group diag"><ul class="srv">${bs.map(b => `<li><span class="dot ${b.ok ? 'ok' : 'bad'}"></span><b>${esc(b.name)}</b><span class="muted small">порт ${b.port}</span>
+    <span class="r small ${b.peer ? 'okt' : 'muted'}">${b.ok ? (b.peer ? 'есть связь с игрой' : 'подключено') : esc(b.err || 'подключение…')}</span></li>`).join('')}</ul>
+    ${hint ? `<p class="small hint">${hint}</p>` : ''}</div>`;
+}
+
+function waitScreen() {
+  return `<main class="chat"><div class="sys">${esc(statusText())}</div>${diagCard()}
+    <button class="btn ghost" data-act="cancel">Отменить</button></main>`;
 }
 
 function homeScreen() {
   const saved = session?.code;
-  const room = (qs.get('room') || '').toUpperCase();
+  const room = normCode(qs.get('room'));
   const canResume = saved && (session.role === 'client' || store.getItem(HKEY));
   return `<div class="home">
-    <h1 class="logo big">КОВЧЕГ</h1>
-    <p class="muted">Катастрофа уже случилась. Мест в убежище — на половину из вас.</p>
-    <label>Ваше имя<input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Имя"></label>
+    <div class="hero"><img src="icon.svg" alt="" width="96" height="96"><h1>Ковчег</h1>
+      <p class="muted">Катастрофа уже случилась. Мест в убежище — на половину из вас.</p></div>
+    <div class="group"><label class="fld"><span>Ваше имя</span><input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Имя"></label></div>
     ${canResume ? `<button class="btn" data-act="resume">Вернуться в комнату ${esc(saved)}</button>` : ''}
-    <div class="card">
-      <label>Код комнаты<input id="code" maxlength="4" value="${esc(room)}" placeholder="АБВГ" autocapitalize="characters"></label>
-      <button class="btn" data-act="join">Войти</button>
-    </div>
-    <div class="card">
-      <label class="row"><input type="checkbox" id="spect"> Я только веду игру, без своих карт</label>
-      <button class="btn ghost" data-act="create">Создать комнату</button>
-    </div>
-    <details class="muted small"><summary>Как играть</summary>
+    <div class="cap">Войти в комнату</div>
+    <div class="group"><label class="fld"><span>Код комнаты</span><input id="code" maxlength="4" value="${esc(room)}" placeholder="АБВГ" autocapitalize="characters" autocomplete="off"></label>
+      <button class="btn" data-act="join">Войти</button></div>
+    <div class="cap">Новая игра</div>
+    <div class="group"><label class="row"><input type="checkbox" id="spect"> Я только веду игру, без своих карт</label>
+      <button class="btn ghost" data-act="create">Создать комнату</button></div>
+    <details class="group small"><summary>Как играть</summary>
       <p>Один создаёт комнату, остальные вводят код или открывают ссылку. Телефон создателя хранит игру: не закрывайте на нём вкладку, пока идёт партия.</p>
       <p>Каждый получает 8 характеристик и 2 спецусловия. В каждом раунде игроки по очереди раскрывают по одной карте (в первом — профессию) и убеждают остальных, что пригодятся в убежище. Потом голосование: кто не попадает. За 5 раундов в бункере должна остаться половина.</p>
     </details>
@@ -203,22 +240,25 @@ function homeScreen() {
   </div>`;
 }
 
+function tags(p) {
+  return `${p.isHost ? '<span class="tag">ведущий</span>' : ''}${p.spectator ? '<span class="tag">без карт</span>' : ''}${p.id === view.me ? '<span class="tag you">вы</span>' : ''}`;
+}
+
 function lobbyScreen() {
   const ps = view.players;
   const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(view.code)}${qs.has('local') ? '&local' : ''}`;
   const n = players().length;
   return `<main>
-    <div class="card center">
-      <div class="muted">Код комнаты</div><div class="bigcode">${esc(view.code)}</div>
-      <button class="btn ghost" data-act="share" data-link="${esc(link)}">Пригласить</button>
+    <div class="group center invite">
+      <div class="muted small">Код комнаты</div><div class="bigcode">${esc(view.code)}</div>
+      <button class="btn" data-act="share" data-link="${esc(link)}">Пригласить</button>
     </div>
-    <h3>Игроки (${n})</h3>
-    <ul class="list">${ps.map(p => `<li>${esc(p.name)} ${p.isHost ? '<span class="tag">ведущий</span>' : ''} ${p.spectator ? '<span class="tag">без карт</span>' : ''}
-      ${!p.online ? '<span class="tag dim">не в сети</span>' : ''} ${p.id === view.me ? '<span class="tag you">вы</span>' : ''}
-      ${isHost() && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}">✕</button>` : ''}</li>`).join('')}</ul>
+    <div class="cap">Игроки · ${n}</div>
+    <ul class="chats group">${ps.map(p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${tags(p)}</div>
+      <div class="cs ${p.online ? 'on' : ''}">${p.online ? 'в сети' : 'не в сети'}</div></div>
+      ${isHost() && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul>
     <button class="btn ghost" data-act="rename">Сменить имя</button>
-    ${isHost() ? `<div class="card">
-      <h3>Настройки</h3>
+    ${isHost() ? `<div class="cap">Настройки</div><div class="group">
       <label class="row">Время речи, сек <input type="number" id="sp" value="${view.settings.speechSec}" min="0" max="600"></label>
       <label class="row">Время обсуждения, сек <input type="number" id="ds" value="${view.settings.discussSec}" min="0" max="600"></label>
       <label class="row"><input type="checkbox" id="roe" ${view.settings.revealOnExile ? 'checked' : ''}> Раскрывать карты изгнанного</label>
@@ -226,7 +266,7 @@ function lobbyScreen() {
       <button class="btn ghost" data-act="saveSettings">Сохранить</button>
       <button class="btn" data-act="start" ${n < MIN_PLAYERS ? 'disabled' : ''}>Начать игру</button>
       <p class="muted small">Рекомендуется 4–16 игроков.</p>
-    </div>` : `<p class="muted center">Ждём, пока ведущий начнёт игру…</p>`}
+    </div>` : `<div class="sys">Ждём, пока ведущий начнёт игру…</div>`}
   </main>`;
 }
 
@@ -292,39 +332,38 @@ function gameScreen() {
   if (isHost()) tabs.push(['host', 'Ведущий']);
   if (me().spectator && tab === 'me') tab = 'players';
   const body = { me: meTab, players: playersTab, bunker: bunkerTab, log: logTab, host: hostTab }[tab]?.() ?? '';
-  return `<div class="status">
+  return `<div class="pin">${stageLine()}<div class="status">
       <span>Раунд ${v.round}/${v.totalRounds}</span><span>Мест: ${v.capacity}</span><span>В игре: ${v.aliveCount}</span>
       ${v.phase === 'game' ? `<span>Изгнать: ${Math.max(0, v.kicksLeft)}</span>` : ''}
-    </div>
-    ${stageLine()}
-    <main>${actionPanel()}${body}</main>
-    <nav>${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${n}</button>`).join('')}</nav>`;
+    </div></div>
+    <main class="${tab === 'log' ? 'chat' : ''}">${actionPanel()}${body}</main>
+    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span></button>`).join('')}</nav>`;
 }
 
 function meTab() {
   const m = me();
-  const status = !m.alive ? '<div class="card dim">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
+  const status = !m.alive ? '<div class="sys">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
   const fl = [m.flags.immune && 'защищены от голосов', m.flags.double && 'двойной голос', m.flags.blocked && 'без голоса'].filter(Boolean);
   return `${status}${fl.length ? `<div class="card small">В этом раунде: ${fl.join(', ')}</div>` : ''}
-    <h3>Ваши карты</h3>
-    <ul class="cards">${CATS.map(c => `<li class="${m.revealed[c.key] ? 'open' : ''}">
+    <div class="cap">Ваши карты</div>
+    <ul class="cards group">${CATS.map(c => `<li class="${m.revealed[c.key] ? 'open' : ''}">
       <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}</div>
       ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (m.alive && view.phase === 'game' ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
     </li>`).join('')}</ul>
-    <h3>Спецусловия</h3>
+    <div class="cap">Спецусловия</div>
     ${m.specials.map(s => `<div class="card special ${s.used ? 'used' : ''}"><b>${esc(s.title)}</b><p>${esc(s.text)}</p>
       ${s.used ? '<span class="tag">использовано</span>' : (m.alive && view.phase === 'game' ? `<button class="btn sm" data-act="special" data-i="${s.i}">Использовать</button>` : '')}</div>`).join('')}`;
 }
 
 function playersTab() {
-  return players().map(p => `<div class="card pl ${p.alive ? '' : 'dead'}">
-    <div class="plh"><b>${esc(p.name)}</b>${p.id === view.me ? ' <span class="tag you">вы</span>' : ''}
-      ${!p.alive ? '<span class="tag bad">изгнан</span>' : ''}${!p.online ? '<span class="tag dim">не в сети</span>' : ''}
+  return `<ul class="chats group">${players().map(p => `<li class="${p.alive ? '' : 'dead'}">${ava(p.name, p.id)}<div class="ci">
+    <div class="cn"><b>${esc(p.name)}</b>${tags(p)}
       ${p.flags.immune ? '<span class="tag">защищён</span>' : ''}${p.flags.blocked ? '<span class="tag">без голоса</span>' : ''}
-      ${view.vote && view.vote.voted.includes(p.id) ? '<span class="tag">✓ голос</span>' : ''}</div>
+      ${view.vote && view.vote.voted.includes(p.id) ? '<span class="r tick">✓ голос</span>' : ''}</div>
+    <div class="cs ${p.alive && p.online ? 'on' : ''}">${!p.alive ? 'изгнан' : p.online ? 'в сети' : 'не в сети'}</div>
     <dl>${CATS.map(c => p.cards[c.key] != null ? `<dt>${c.name}${p.revealed[c.key] ? '' : ' 🔒'}</dt><dd>${esc(p.cards[c.key])}</dd>` : '').join('') || '<dd class="muted">Пока ничего не раскрыто</dd>'}</dl>
     ${p.specials.filter(s => !s.hidden).map(s => `<div class="small ${s.used ? 'muted' : ''}">⚡ ${esc(s.title)}${s.used ? ' (использовано)' : ''}</div>`).join('')}
-  </div>`).join('');
+  </div></li>`).join('')}</ul>`;
 }
 
 function bunkerTab() {
@@ -338,7 +377,15 @@ function bunkerTab() {
 }
 
 function logTab() {
-  return `<ul class="log">${view.log.slice().reverse().map(l => `<li><span class="muted">${new Date(l.t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}</span> ${esc(l.text)}</li>`).join('')}</ul>`;
+  const byName = view.players.slice().sort((a, b) => b.name.length - a.name.length);
+  const time = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+  return `<div class="feed">${view.log.map(l => {
+    // реплики игроков («Имя раскрывает…», «Имя применяет…») — пузырями, остальное — системные сообщения
+    const p = byName.find(x => l.text.startsWith(x.name + ' ') && /^(раскрывает|применяет) /.test(l.text.slice(x.name.length + 1)));
+    if (!p) return `<div class="sys">${esc(l.text)} <span class="tm">${time(l.t)}</span></div>`;
+    const mine = p.id === view.me, t = l.text.slice(p.name.length + 1);
+    return `<div class="msg ${mine ? 'out' : 'in'}">${mine ? '' : ava(p.name, p.id, 'sm')}<div class="bub">${mine ? '' : `<div class="who" style="color:${colorOf(p.id)}">${esc(p.name)}</div>`}${esc(t[0].toUpperCase() + t.slice(1))}<span class="tm">${time(l.t)}</span></div></div>`;
+  }).join('') || '<div class="sys">Пока пусто</div>'}</div>`;
 }
 
 function hostTab() {
@@ -361,7 +408,7 @@ function hostTab() {
     </div>
     ${v.hostPlays ? '<p class="muted small">Вы играете, поэтому чужие скрытые карты вам не видны. Заменять их можно вслепую.</p>' : ''}</div>
     ${players().map(p => `<div class="card pl ${p.alive ? '' : 'dead'}">
-      <div class="plh" data-act="toggleAdmin" data-id="${p.id}"><b>${esc(p.name)}</b> ${p.alive ? '' : '<span class="tag bad">изгнан</span>'} <span class="muted">${openAdmin === p.id ? '▲' : '▼'}</span></div>
+      <div class="plh" data-act="toggleAdmin" data-id="${p.id}">${ava(p.name, p.id, 'sm')}<b>${esc(p.name)}</b> ${p.alive ? '' : '<span class="tag bad">изгнан</span>'} <span class="r muted">${openAdmin === p.id ? '▲' : '▼'}</span></div>
       ${openAdmin === p.id ? `<ul class="cards">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'open' : ''}"><div class="cat">${c.name}</div>
           <div class="val">${p.cards[c.key] != null ? esc(p.cards[c.key]) : '<span class="muted">скрыто</span>'}</div>
           <div class="btns"><button class="btn sm ghost" data-act="toggleReveal" data-id="${p.id}" data-cat="${c.key}">${p.revealed[c.key] ? 'Скрыть' : 'Раскрыть'}</button>
@@ -376,7 +423,7 @@ function hostTab() {
 // ---------- обработчики ----------
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]');
-  if (t) { tab = t.dataset.tab; window.scrollTo(0, 0); return render(); }
+  if (t) { tab = t.dataset.tab; logJump = tab === 'log'; window.scrollTo(0, 0); return render(); }
   const b = e.target.closest('[data-act]');
   if (!b || b.disabled) return;
   const { act, id, cat } = b.dataset;
@@ -389,7 +436,7 @@ document.addEventListener('click', e => {
       return saved ? confirmModal('Старая комната будет закрыта. Продолжить?', 'Создать новую', go) : go();
     }
     case 'join': {
-      const code = ($('#code').value || '').trim().toUpperCase();
+      const code = normCode($('#code').value);
       if (!$('#name').value.trim()) return toast('Введите имя');
       if (code.length !== 4) return toast('Код — 4 буквы');
       if (session?.role === 'host') store.removeItem(HKEY);
@@ -399,8 +446,9 @@ document.addEventListener('click', e => {
     case 'resume':
       if (session.role === 'host') { const s = JSON.parse(store.getItem(HKEY)); return hostStart(null, null, s); }
       return clientStart(session.code, session.name);
+    case 'cancel': return leave(true);
     case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p>
-      <p class="small">Серверы связи: ${(net.brokers?.() || []).map(b => `${esc(b.name)} ${b.ok ? '✅' : '❌'}`).join(' · ') || 'локальный режим'}</p>
+      ${diagCard() || '<p class="small muted">Локальный режим</p>'}
       <p class="muted small">Версия ${VERSION}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => v === 'leave' && confirmModal('Точно выйти?', 'Выйти', () => leave(true)));
     case 'share': {
       const link = b.dataset.link;
@@ -442,7 +490,7 @@ document.addEventListener('click', e => {
 // ---------- запуск ----------
 if ('serviceWorker' in navigator && !qs.has('local') && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 (function boot() {
-  const room = (qs.get('room') || '').toUpperCase();
+  const room = normCode(qs.get('room'));
   if (room && session?.code === room && session.role === 'client' && session.name) return clientStart(room, session.name);
   render();
 })();
