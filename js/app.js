@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '11';
+const VERSION = '12';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -164,6 +164,15 @@ function leave(keepName) {
 // ---------- уведомления ----------
 const SOUND = 'kovcheg-sound';
 let soundOn = localStorage.getItem(SOUND) !== '0', actx = null;
+const THEME = 'kovcheg-theme', THEME_NAME = { auto: 'как в системе', light: 'светлая', dark: 'тёмная' };
+let theme = THEME_NAME[localStorage.getItem(THEME)] ? localStorage.getItem(THEME) : 'auto';
+function applyTheme() {
+  const r = document.documentElement;
+  if (theme === 'auto') delete r.dataset.theme; else r.dataset.theme = theme;
+  document.querySelectorAll('meta[name=theme-color]').forEach(m => { m.content = theme === 'auto' ? (m.media.includes('dark') ? '#18212b' : '#ffffff') : theme === 'dark' ? '#18212b' : '#ffffff'; });
+}
+function nextTheme() { theme = { auto: 'light', light: 'dark', dark: 'auto' }[theme]; localStorage.setItem(THEME, theme); applyTheme(); }
+applyTheme();
 // короткие сигналы через WebAudio, без файлов; звук разрешается после первого касания
 function beep(notes) {
   if (!soundOn) return;
@@ -345,7 +354,7 @@ function homeScreen() {
     <div class="group act"><div class="ah"><b>Новая игра</b><span class="muted small">Вы станете ведущим</span></div>
       <button class="btn${room ? ' ghost' : ''}" data-act="create">Создать комнату</button>
       <label class="row small muted"><input type="checkbox" id="spect"> Только веду игру, без своих карт</label></div>
-    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <span class="muted">версия ${VERSION}</span></p>
+    <p class="foot small"><button class="lnk" data-act="tour">Как играть</button> · <button class="lnk" data-act="theme">Тема: ${THEME_NAME[theme]}</button> · <span class="muted">версия ${VERSION}</span></p>
   </div>`;
 }
 
@@ -670,6 +679,7 @@ document.addEventListener('click', e => {
         <ul class="chats pick">${list.map(p => `<li data-v="${p.id}">${ava(p.name, p.id, 'sm')}<div class="ci"><b>${esc(p.name)}</b></div></li>`).join('')}</ul>`, handoff);
     }
     case 'react': return dispatch({ type: 'chat', text: b.dataset.v });
+    case 'theme': nextTheme(); return render();
     case 'pack': return dispatch({ type: 'settings', settings: { pack: b.dataset.v } });
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
@@ -678,9 +688,11 @@ document.addEventListener('click', e => {
     case 'hideTip': hostTipHidden = true; sessionStorage.setItem('kovcheg-tip', '1'); return render();
     case 'menu': return modal(`<p>Комната ${esc(session.code)} · ${esc(statusText())}</p>
       <button class="btn ghost" data-v="sound">${soundOn ? '🔔 Звук и вибрация: вкл' : '🔕 Звук и вибрация: выкл'}</button>
+      <button class="btn ghost" data-v="theme">🌓 Тема: ${THEME_NAME[theme]}</button>
       ${diagCard() || '<p class="small muted">Локальный режим</p>'}
       <p class="muted small">Версия ${VERSION}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => {
       if (v === 'sound') { soundOn = !soundOn; localStorage.setItem(SOUND, soundOn ? '1' : '0'); if (soundOn) signal('turn'); return toast(soundOn ? 'Звук включён' : 'Звук выключен'); }
+      if (v === 'theme') { nextTheme(); return toast(`Тема: ${THEME_NAME[theme]}`); }
       if (v === 'leave') confirmModal('Точно выйти?', 'Выйти', () => leave(true));
     });
     case 'share': {
