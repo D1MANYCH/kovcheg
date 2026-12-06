@@ -1,9 +1,9 @@
 import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
-  CATASTROPHES, BUNKER_FEATURES, THREATS, SPECIALS, SPECIALS_PER_PLAYER,
+  CATASTROPHES, BUNKER_FEATURES, THREATS, EVENTS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
-} from './data.js?v=16';
-import { cardInfo } from './info.js?v=16';
+} from './data.js?v=17';
+import { cardInfo } from './info.js?v=17';
 
 const rnd = n => Math.floor(Math.random() * n);
 const pick = a => a[rnd(a.length)];
@@ -166,6 +166,7 @@ function startGame(st) {
     open: 0,
   };
   st.threat = pick(THREATS.filter(t => famOk(st)(t.text)));
+  st.extraEvents = [];
   for (const p of st.players) {
     if (!st.hostPlays && p.id === st.hostId) { p.alive = false; p.cards = {}; p.specials = []; continue; }
     dealPlayer(st, p);
@@ -298,7 +299,30 @@ function exile(st, id) {
   st.kicked++;
   st.vote = null;
   log(st, `Изгнан: ${p.name}`);
+  onExiled(st, p);
   afterExile(st);
+}
+
+// карты, которые срабатывают при изгнании владельца
+function onExiled(st, p) {
+  for (const sp of p.specials || []) {
+    if (!sp.onExile || sp.used) continue;
+    sp.used = true;
+    let note = '';
+    switch (sp.type) {
+      case 'grudge': st.capacityBonus--; note = `мест: ${capacity(st)}`; break;
+      case 'keys': {
+        if (!st.bunker.open) { note = 'раскрытых карт бункера нет'; break; }
+        const [f] = st.bunker.features.splice(rnd(st.bunker.open), 1); st.bunker.open--; note = `бункер теряет «${f}»`; break;
+      }
+      case 'revenge': (st.extraEvents ||= []).push({ id: 'revenge', exile: p.name }); note = 'изгнанник обещает вернуться'; break;
+      case 'last_word': {
+        const t = pick(alive(st)); if (!t) break;
+        for (const k in t.revealed) t.revealed[k] = true; note = `${t.name} раскрывает все карты`; break;
+      }
+    }
+    log(st, `У ${p.name} срабатывает «${sp.title}»${note ? `: ${note}` : ''}`);
+  }
 }
 
 function afterExile(st) {
@@ -328,8 +352,39 @@ function finish(st) {
   st.vote = null;
   st.bunker.open = st.bunker.features.length;
   log(st, `Игра окончена. В бункер попали: ${alive(st).map(p => p.name).join(', ')}`);
+  st.events = rollEvents(st);
   st.report = survivalReport(st);
-  log(st, `Итог: ${st.report.title}`);
+  st.eventsShown = 0;
+  if (!st.report.events?.length) log(st, `Итог: ${st.report.title}`);
+}
+
+// ведущий раскрывает финальные события по одному; итог — после последнего
+function nextEvent(st) {
+  const ev = st.report?.events || [];
+  if (st.phase !== 'final' || st.eventsShown >= ev.length) return;
+  const e = ev[st.eventsShown++];
+  log(st, `${e.title}: ${e.result}`);
+  if (st.eventsShown === ev.length) log(st, `Итог: ${st.report.title}`);
+}
+
+// ---------- финальные события: 1–3 случайных, вес зависит от катастрофы ----------
+const EVENT_COUNT = [1, 2, 2, 3];
+const rollLevel = st => {
+  const r = Math.random(), p = pack(st);
+  return p === 'family' ? (r < 0.6 ? 0 : 1) : p === 'hardcore' ? (r < 0.2 ? 0 : r < 0.6 ? 1 : 2) : (r < 0.4 ? 0 : r < 0.8 ? 1 : 2);
+};
+function rollEvents(st) {
+  const cat = st.catastrophe?.title, preg = alive(st).some(p => /беременна/.test(p.cards?.bio || ''));
+  const w = e => e.only || (e.nofam && pack(st) === 'family') || (e.cond === 'pregnant' && !preg) ? 0 : e.w?.[cat] ?? e.base ?? 1;
+  const pool = EVENTS.filter(e => w(e) > 0);
+  const out = (st.extraEvents || []).map(x => ({ ...x, level: rollLevel(st) }));
+  for (let n = pick(EVENT_COUNT); n > 0 && pool.length; n--) {
+    let r = Math.random() * pool.reduce((a, e) => a + w(e), 0), i = 0;
+    while (i < pool.length - 1 && (r -= w(pool[i])) > 0) i++;
+    out.push({ id: pool[i].id, level: rollLevel(st) });
+    pool.splice(i, 1);
+  }
+  return out;
 }
 
 function backToLobby(st) {
@@ -348,6 +403,7 @@ function useSpecial(st, me, idx, target) {
   const sp = me.specials[idx];
   if (!sp || sp.used) throw err('Карта уже использована');
   if (!me.alive) throw err('Изгнанные не используют карты');
+  if (sp.onExile) throw err('Карта сработает сама, если вас изгонят');
   if (st.phase !== 'game') throw err('Игра не идёт');
   let tp = null;
   if (sp.target === 'player') {
@@ -402,11 +458,12 @@ function useSpecial(st, me, idx, target) {
       if (!hidden.length) throw err('У игрока всё раскрыто');
       const k = pick(hidden); tp.revealed[k] = true; note = `${tp.name}: ${CAT_NAME[k]} — ${tp.cards[k]}`; break;
     }
-    case 'manual': break;
+    case 'manual': case 'sacrifice': break;
     default: throw err('Неизвестная карта');
   }
   sp.used = true;
   log(st, `${me.name} применяет «${sp.title}»${tp ? ` → ${tp.name}` : ''}${note ? `: ${note}` : ''}`);
+  if (sp.type === 'sacrifice') leave(st, me);
   if (sp.type === 'revive' && st.stage === 'vote') st.vote.candidates.push(tp.id);
   if (sp.type === 'capacity_plus' && alive(st).length <= capacity(st)) finish(st);
   if (st.stage === 'vote') maybeCloseVote(st);
@@ -511,6 +568,7 @@ export function handle(st, pid, a) {
     case 'openFeature': needHost(); inGame(); st.bunker.open = Math.min(st.bunker.features.length, st.bunker.open + 1); log(st, `Открыта карта бункера: ${st.bunker.features[st.bunker.open - 1]}`); return;
     case 'finish': needHost(); inGame(); finish(st); return;
     case 'lobby': needHost(); backToLobby(st); return;
+    case 'nextEvent': needHost(); nextEvent(st); return;
     default: throw err('Неизвестное действие');
   }
 }
@@ -542,7 +600,7 @@ export function survivalReport(st) {
     const b = cardInfo('bio', p.cards.bio); bios.set(p.id, b); put(b.tags, null);
     for (const c of PERSON_CATS) { const i = cardInfo(c, p.cards[c]); if (i) put(i.tags, p.name); }
   }
-  for (const f of st.bunker?.features || []) { const i = cardInfo('features', f); if (i) put(i.tags, 'бункер'); }
+  for (const f of st.bunker?.features || []) { const i = cardInfo('features', f) || cardInfo('baggage', f); if (i) put(i.tags, 'бункер'); }
   const pen = (sum.needMed || 0) * (hasMed ? 0.5 : 1);
   const hp = Math.min(3, Math.round(pen / 3));
   if (hp) { score -= hp; add(false, `Болезни отнимают силы (−${hp}${hasMed ? ', медик снизил вдвое' : ', медика нет'})`); }
@@ -561,6 +619,23 @@ export function survivalReport(st) {
     const ks = [].concat(st.threat.need), have = ks.reduce((a, k) => a + (sum[k] || 0), 0), who = ks.map(top).filter(Boolean).join(', ');
     if (have >= 1) { score += 2; add(true, `Испытание пройдено: ${ks.map(k => NEED_NAME[k]).join(' / ')}${who ? ' — ' + who : ''}`); }
     else { score -= 3; add(false, `Испытание провалено: никто не разбирается (${ks.map(k => NEED_NAME[k]).join(' / ')})`); }
+  }
+
+  // 3б. финальные события: навык + 2 за каждый предмет-ответ против силы события
+  const owned = new Set([...live.flatMap(p => Object.values(p.cards || {})), ...(st.bunker?.features || [])]);
+  const lost = new Set();
+  const events = [];
+  for (const { id, level, exile } of st.events || []) {
+    const e = EVENTS.find(x => x.id === id); if (!e) continue;
+    const ks = [].concat(e.need), [force, thr] = e.levels[level] || e.levels[0];
+    const items = e.counter.filter(c => owned.has(c));
+    const have = Math.round((ks.reduce((a, k) => a + (sum[k] || 0), 0) + 2 * items.length) * 10) / 10;
+    let res = have >= thr ? 'ok' : have >= thr - 1 ? 'hurt' : 'fail', victim = null;
+    if (res === 'hurt') { const v = live.filter(p => !lost.has(p.id)); if (v.length > 1) { victim = pick(v); lost.add(victim.id); } else res = 'fail'; }
+    const result = e[res].replace('{name}', victim?.name || '');
+    score += { ok: 1, hurt: -1, fail: -3 }[res];
+    events.push({ title: e.title, text: e.text.replace('{exile}', exile || 'Изгнанник'), force, res, result, items, victim: victim?.name || null });
+    reasons.push({ ok: res === 'ok' ? true : res === 'hurt' ? null : false, ev: true, text: `${e.title} (${force}): ${result}${items.length ? ' Помогло: ' + items.join(', ') + '.' : ''}` });
   }
 
   // 4. обуза и мораль
@@ -583,7 +658,7 @@ export function survivalReport(st) {
 
   const outcome = score < -5 ? 'dead' : score < 1 ? 'losses' : !rod ? 'norod' : 'revived';
   const TITLE = { revived: 'Выжили и возродили человечество', norod: 'Выжили, но род прервётся', losses: 'Выжили с потерями', dead: 'Все погибли' };
-  return { outcome, title: TITLE[outcome], score, reasons, years };
+  return { outcome, title: TITLE[outcome], score, reasons, years, events };
 }
 
 // смена ведущего (передача роли или замена пропавшего): новый ведущий играет, старый-наблюдатель выбывает
@@ -597,6 +672,18 @@ export function takeOver(st, pid) {
   log(st, `Ведущим стал ${nu.name}`);
 }
 
+// добровольный уход: багаж остаётся в бункере, в счёт изгнаний раунда не идёт
+function leave(st, t) {
+  t.alive = false;
+  for (const k in t.revealed) t.revealed[k] = true;
+  st.order = st.order.filter(id => id !== t.id);
+  if (st.vote) { st.vote.candidates = st.vote.candidates.filter(id => id !== t.id); delete st.vote.votes[t.id]; }
+  if (t.cards.baggage) { st.bunker.features.splice(st.bunker.open, 0, t.cards.baggage); st.bunker.open++; }
+  log(st, `${t.name} покидает бункер${t.cards.baggage ? `, оставив «${t.cards.baggage}»` : ''}`);
+  if (alive(st).length <= capacity(st)) finish(st);
+  else if (st.stage === 'vote') maybeCloseVote(st);
+}
+
 function exileManual(st, t) {
   t.alive = false;
   if (st.settings.revealOnExile) for (const k in t.revealed) t.revealed[k] = true;
@@ -604,11 +691,20 @@ function exileManual(st, t) {
   if (st.vote) { st.vote.candidates = st.vote.candidates.filter(id => id !== t.id); delete st.vote.votes[t.id]; }
   st.kicked++;
   log(st, `Ведущий изгнал: ${t.name}`);
+  onExiled(st, t);
   if (alive(st).length <= capacity(st)) finish(st);
   else if (st.stage === 'vote') maybeCloseVote(st);
 }
 
 // ---------- представление для игрока ----------
+// пока события не раскрыты, вердикт скрыт
+function reportView(st) {
+  const rp = st.report; if (!rp) return null;
+  const ev = rp.events || [], shown = Math.min(st.eventsShown ?? ev.length, ev.length);
+  const events = ev.slice(0, shown);
+  return shown < ev.length ? { pending: true, events, total: ev.length } : { ...rp, events, total: ev.length };
+}
+
 export function viewFor(st, pid, online = {}) {
   const isHost = pid === st.hostId;
   const omniscient = st.phase === 'final' || (isHost && !st.hostPlays);
@@ -641,6 +737,6 @@ export function viewFor(st, pid, online = {}) {
     bunker: st.bunker ? { area: st.bunker.area, months: st.bunker.months, features: st.bunker.features.slice(0, st.bunker.open), total: st.bunker.features.length } : null,
     threat: (st.phase === 'final' || omniscient) ? st.threat : null,
     startCount: st.startCount || null,
-    report: st.phase === 'final' ? st.report || null : null,
+    report: st.phase === 'final' ? reportView(st) : null,
   };
 }

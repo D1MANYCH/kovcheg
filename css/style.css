@@ -173,6 +173,8 @@ details summary{cursor:pointer;margin:2px 0;color:var(--acc);font-weight:600}
 .verdict{text-align:center;font-size:20px;font-weight:800;padding:12px;border-radius:12px;background:var(--acc2);margin:8px 0}
 .verdict.ok{color:var(--ok)}.verdict.bad{color:var(--bad)}
 .verdict small{display:block;font-size:13px;font-weight:500;color:var(--muted)}
+.ev{border-left:4px solid var(--muted)}.ev.ok{border-left-color:var(--ok)}.ev.hurt{border-left-color:#d9822b}.ev.fail{border-left-color:var(--bad)}
+.ev-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline}.ev p{margin:6px 0 0}.ev-r{font-weight:600}
 .reasons{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:6px;line-height:1.35}
 .meter{height:6px;border-radius:3px;background:var(--seg);overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:var(--acc)}
 /* обучение */
