@@ -2,8 +2,8 @@ import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
-} from './data.js?v=15';
-import { cardInfo } from './info.js?v=15';
+} from './data.js?v=16';
+import { cardInfo } from './info.js?v=16';
 
 const rnd = n => Math.floor(Math.random() * n);
 const pick = a => a[rnd(a.length)];

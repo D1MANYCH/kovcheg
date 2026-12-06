@@ -1,7 +1,7 @@
-import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=15';
-import { cardInfo } from './info.js?v=15';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js?v=15';
-import { HostNet, ClientNet, cryptoOk } from './net.js?v=15';
+import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=16';
+import { cardInfo } from './info.js?v=16';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js?v=16';
+import { HostNet, ClientNet, cryptoOk } from './net.js?v=16';
 
 const $ = s => document.querySelector(s);
 const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div class="hint">${esc(i.hint)}</div>` : ''; };
@@ -524,6 +524,13 @@ function voteRows(ids, act, sel) {
       ${n ? `<span class="cnt">${n}</span>` : ''}<span class="radio"></span></li>`; }).join('')}</ul>`;
 }
 
+function spCard(p) {
+  if (!p) return '';
+  const on = CATS.filter(c => p.revealed[c.key]), n = CATS.length - on.length;
+  return `<ul class="cl">${on.map(c => `<li class="on"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key])}${hint(c.key, p.cards[c.key])}</span></li>`).join('') || '<li><span class="muted">Пока ничего не раскрыто</span></li>'}</ul>
+    ${p.specials.filter(s => !s.hidden && s.used).map(s => `<div class="small">⚡ ${esc(s.title)}</div>`).join('')}${n ? `<div class="small muted">Скрыто карт: ${n}</div>` : ''}`;
+}
+
 function actionPanel() {
   const v = view, m = me(), h = isHost();
   const out = [];
@@ -545,12 +552,12 @@ function actionPanel() {
     } else {
       const pos = v.order.indexOf(v.me) - v.speaker;
       g = `<div class="card guide"><div class="gt">Говорит ${esc(sp?.name)}</div>
-        <p class="small">Слушайте и смотрите, что он раскрыл, — во вкладке «Игроки».${playing && pos > 0 ? ` Ваш ход ${pos === 1 ? '<b>следующий</b>' : `через ${pos}`}.` : ''}</p>
+        ${spCard(sp)}<p class="small">${playing && pos > 0 ? ` Ваш ход ${pos === 1 ? '<b>следующий</b>' : `через ${pos}`}.` : ''}</p>
         <p class="small muted">Дальше: обсуждение${kr ? `, потом голосование — изгоняем ${nKick(kr)}` : ', в этом раунде никого не изгоняем'}.</p></div>`;
     }
   } else if (v.stage === 'justify') {
     g = myTurn ? `<div class="card hl guide"><div class="gt">Ничья — ваше слово в оправдание</div><p class="small">Убедите остальных оставить вас. Потом будет переголосование.</p><button class="btn" data-act="endTurn">Я закончил</button></div>`
-      : `<div class="card guide"><div class="gt">Ничья: оправдывается ${esc(sp?.name)}</div><p class="small">После оправданий — переголосование между: ${v.vote.candidates.map(id => esc(P(id).name)).join(', ')}.</p></div>`;
+      : `<div class="card guide"><div class="gt">Ничья: оправдывается ${esc(sp?.name)}</div>${spCard(sp)}<p class="small">После оправданий — переголосование между: ${v.vote.candidates.map(id => esc(P(id).name)).join(', ')}.</p></div>`;
   } else if (v.stage === 'discuss') {
     g = `<div class="card guide"><div class="gt">Обсуждение</div><p class="small">${k ? `Решите, кого не брать: в этом раунде изгоняем <b>${nKick(k)}</b>. ${h ? 'Когда будете готовы — нажмите «Начать голосование».' : 'Ведущий запустит голосование.'}` : `В этом раунде никого не изгоняем. ${h ? 'Нажмите «Следующий раунд».' : 'Ведущий начнёт следующий раунд.'}`}</p></div>`;
   } else if (v.stage === 'vote') {
