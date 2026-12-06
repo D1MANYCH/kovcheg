@@ -1,7 +1,7 @@
-import { CATS, CAT_NAME, PACKS } from './data.js';
-import { cardInfo } from './info.js';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js';
-import { HostNet, ClientNet, cryptoOk } from './net.js';
+import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=15';
+import { cardInfo } from './info.js?v=15';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js?v=15';
+import { HostNet, ClientNet, cryptoOk } from './net.js?v=15';
 
 const $ = s => document.querySelector(s);
 const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div class="hint">${esc(i.hint)}</div>` : ''; };
@@ -25,7 +25,7 @@ function genCode() { const a = 'АБВГДЕЖИКЛМНПРСТУФХЦЧШЭЮ
 const online = () => Object.fromEntries([...keyToPid.values()].map(id => [id, true]));
 
 function hostStart(name, hostPlays, restore, test) {
-  if (restore) { st = restore; resume(st); }
+  if (restore) { st = restore; resume(st); if (typeof st.threat === 'string') st.threat = THREATS.find(t => t.text === st.threat) || null; }
   else {
     const code = genCode();
     st = createState(code, 'h' + Math.random().toString(36).slice(2, 8), name, hostPlays);

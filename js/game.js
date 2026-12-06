@@ -2,8 +2,8 @@ import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
-} from './data.js';
-import { cardInfo } from './info.js';
+} from './data.js?v=15';
+import { cardInfo } from './info.js?v=15';
 
 const rnd = n => Math.floor(Math.random() * n);
 const pick = a => a[rnd(a.length)];
@@ -453,7 +453,7 @@ export function handle(st, pid, a) {
       const cur = st.order[st.speaker];
       if (!(st.stage === 'reveal' || st.stage === 'justify')) throw err('Сейчас не ход');
       if (cur !== pid && !isHost) throw err('Сейчас не ваш ход');
-      if (cur === pid && st.stage === 'reveal' && (st.turnReveals || 0) < turnQuota(st, me) && !isHost) throw err(`Раскройте ${turnQuota(st, me)} карты`);
+      if (cur === pid && st.stage === 'reveal' && (st.turnReveals || 0) < turnQuota(st, me) && !isHost) throw err(turnQuota(st, me) === 1 ? 'Раскройте 1 карту' : `Раскройте ${turnQuota(st, me)} карты`);
       endTurn(st);
       return;
     }
@@ -527,11 +527,6 @@ export function survivalReport(st) {
   const sum = {}, by = {};
   const put = (tags, who) => { for (const k in tags) { sum[k] = (sum[k] || 0) + tags[k]; if (who && tags[k] > 0) (by[k] = by[k] || {})[who] = (by[k][who] || 0) + tags[k]; } };
   const bios = new Map();
-  for (const p of ppl) {
-    const b = cardInfo('bio', p.cards.bio); bios.set(p.id, b); put(b.tags, null);
-    for (const c of PERSON_CATS) { const i = cardInfo(c, p.cards[c]); if (i) put(i.tags, p.name); }
-  }
-  for (const f of st.bunker?.features || []) { const i = cardInfo('features', f); if (i) put(i.tags, 'бункер'); }
   const top = k => Object.entries(by[k] || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]).join(', ');
   let score = 0;
 
@@ -543,6 +538,11 @@ export function survivalReport(st) {
   for (const p of dead) { add(false, `${p.name} умирает без врача (${p.cards.health})`); score -= 1; }
   const live = ppl.filter(p => !dead.includes(p));
   if (!live.length) return { outcome: 'dead', title: 'Все погибли', score: -99, reasons, years: st.catastrophe?.years || 0 };
+  for (const p of live) {
+    const b = cardInfo('bio', p.cards.bio); bios.set(p.id, b); put(b.tags, null);
+    for (const c of PERSON_CATS) { const i = cardInfo(c, p.cards[c]); if (i) put(i.tags, p.name); }
+  }
+  for (const f of st.bunker?.features || []) { const i = cardInfo('features', f); if (i) put(i.tags, 'бункер'); }
   const pen = (sum.needMed || 0) * (hasMed ? 0.5 : 1);
   const hp = Math.min(3, Math.round(pen / 3));
   if (hp) { score -= hp; add(false, `Болезни отнимают силы (−${hp}${hasMed ? ', медик снизил вдвое' : ', медика нет'})`); }
