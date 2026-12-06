@@ -1,6 +1,6 @@
 import { CATS, CAT_NAME, PACKS } from './data.js';
 import { cardInfo } from './info.js';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js';
 import { HostNet, ClientNet, cryptoOk } from './net.js';
 
 const $ = s => document.querySelector(s);
@@ -122,7 +122,7 @@ function botAct() {
     if (cur && bot(cur)) {
       pid = cur;
       const p = P(cur), hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]);
-      if (st.stage === 'reveal' && !st.turnRevealed && hidden.length) a = { type: 'reveal', cat: st.round === 1 && !p.revealed.prof ? 'prof' : pickOf(hidden) };
+      if (st.stage === 'reveal' && (st.turnReveals || 0) < turnQuota(st, p)) a = { type: 'reveal', cat: st.round === 1 && !p.revealed.prof ? 'prof' : pickOf(hidden) };
       else a = { type: 'endTurn' };
     }
   } else if (st.phase === 'game' && st.stage === 'vote') {
@@ -305,7 +305,17 @@ function timerTxt() {
   const s = Math.max(0, Math.round((view.paused && view.pausedLeft != null ? view.pausedLeft : view.timerEnd - (Date.now() + offset)) / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-setInterval(() => { checkHurry(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
+// ведущий: время речи вышло — ход завершается сам
+let timeUpKey = '';
+function checkTimeUp() {
+  if (session?.role !== 'host' || !st || st.phase !== 'game' || st.paused || !st.timerEnd || !(st.stage === 'reveal' || st.stage === 'justify')) return;
+  const key = `${st.round}-${st.stage}-${st.speaker}-${st.timerEnd}`;
+  if (Date.now() < st.timerEnd || timeUpKey === key) return;
+  timeUpKey = key;
+  try { handle(st, st.hostId, { type: 'timeUp' }); } catch (e) { console.warn(e.message); return; }
+  broadcast();
+}
+setInterval(() => { checkHurry(); checkTimeUp(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
 
 // ---------- экраны ----------
 const AVA = ['#e57373', '#ef9a50', '#9b87e0', '#5fb85a', '#3fb0bd', '#4f95dd', '#de6fa6'];
@@ -448,9 +458,18 @@ function lobbyScreen() {
       <label class="row"><input type="checkbox" id="hp" ${view.hostPlays ? 'checked' : ''}> Ведущий тоже играет</label>
       <button class="btn ghost" data-act="saveSettings">Сохранить</button>
       <button class="btn" data-act="start" ${n < MIN_PLAYERS ? 'disabled' : ''}>Начать игру</button>
-      <p class="muted small">Рекомендуется 4–16 игроков.</p>
+      <p class="muted small">Рекомендуется 4–16 игроков. ${TOTAL_ROUNDS} раунда, за ход — ${REVEALS_PER_ROUND} карты.</p>
+      ${n >= MIN_PLAYERS ? scheduleTable(n) : ''}
     </div>` : `<div class="sys">Ждём, пока ведущий начнёт игру…</div>`}
   </main>`;
+}
+
+// изгнания по раундам для текущего числа игроков
+function scheduleTable(n) {
+  const s = makeSchedule(n), kicks = s.reduce((a, b) => a + b, 0);
+  return `<table class="sched small"><tr><th>Раунд</th>${s.map((_, i) => `<td>${i + 1}</td>`).join('')}</tr>
+    <tr><th>Изгоняем</th>${s.map(k => `<td>${k || '—'}</td>`).join('')}</tr></table>
+    <p class="muted small">При ${n} игроках в убежище попадут ${n - kicks}.</p>`;
 }
 
 function stageLine() {
@@ -516,13 +535,13 @@ function actionPanel() {
   let g = '';
   if (v.stage === 'reveal') {
     if (myTurn) {
-      const first = v.round === 1 && !m.revealed.prof;
-      const hidden = CATS.filter(c => !m.revealed[c.key] && (!first || c.key === 'prof'));
+      const first = v.round === 1 && !m.revealed.prof, need = turnQuota(v, m), done = v.turnReveals >= need;
+      const hidden = done ? [] : CATS.filter(c => !m.revealed[c.key] && (!first || c.key === 'prof'));
       g = `<div class="card hl guide"><div class="gt">Ваш ход</div>
-        <ol class="steps"><li class="${v.turnRevealed ? 'done' : ''}">Раскройте ${first ? '<b>профессию</b>' : 'карту (можно несколько)'}:</li></ol>
-        <div class="chips">${hidden.map(c => `<button class="chip" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</button>`).join('') || '<span class="muted small">Всё раскрыто</span>'}</div>
+        <ol class="steps"><li class="${done ? 'done' : ''}">Раскройте ${need === 1 ? '1 карту' : `${need} карты`} (${Math.min(v.turnReveals, need)}/${need})${first ? ' — первой <b>профессию</b>' : ''}:</li></ol>
+        <div class="chips">${hidden.map(c => `<button class="chip" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</button>`).join('') || `<span class="muted small">${done ? 'Готово' : 'Всё раскрыто'}</span>`}</div>
         <ol class="steps" start="2"><li>Расскажите, чем вы полезны в убежище.</li><li>Нажмите «Я закончил».</li></ol>
-        <button class="btn" data-act="endTurn" ${v.turnRevealed ? '' : 'disabled'}>Я закончил</button></div>`;
+        <button class="btn" data-act="endTurn" ${done ? '' : 'disabled'}>Я закончил</button></div>`;
     } else {
       const pos = v.order.indexOf(v.me) - v.speaker;
       g = `<div class="card guide"><div class="gt">Говорит ${esc(sp?.name)}</div>
@@ -584,14 +603,16 @@ function gameScreen() {
 }
 
 function meTab() {
-  const m = me();
-  const status = !m.alive ? '<div class="sys">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
+  const m = me(), v = view;
+  const turn = m.alive && v.phase === 'game' && v.stage === 'reveal' && v.order[v.speaker] === v.me && v.turnReveals < turnQuota(v, m);
+  const can = k => turn && (v.round !== 1 || m.revealed.prof || k === 'prof');
+  const status = !m.alive ?'<div class="sys">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
   const fl = [m.flags.immune && 'защищены от голосов', m.flags.double && 'двойной голос', m.flags.blocked && 'без голоса'].filter(Boolean);
   return `${status}${fl.length ? `<div class="card small">В этом раунде: ${fl.join(', ')}</div>` : ''}
     <div class="cap">Ваши карты</div>
     <ul class="cards group">${CATS.map(c => `<li class="${m.revealed[c.key] ? 'open' : ''}">
       <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</div>
-      ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (m.alive && view.phase === 'game' ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
+      ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (can(c.key) ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
     </li>`).join('')}</ul>
     <div class="cap">Спецусловия</div>
     ${m.specials.map(s => `<div class="card special ${s.used ? 'used' : ''}"><b>${esc(s.title)}</b><p>${esc(s.text)}</p>
@@ -621,7 +642,7 @@ function playersTab() {
 function bunkerTab() {
   const v = view, c = v.catastrophe, b = v.bunker;
   return `<div class="card"><div class="muted small">Как идёт раунд</div>
-      <ol class="steps"><li>По очереди каждый раскрывает хотя бы 1 карту (в 1-м раунде — профессию) и рассказывает о себе.</li>
+      <ol class="steps"><li>По очереди каждый раскрывает 2 карты (в 1-м раунде первой — профессию) и рассказывает о себе. Время вышло — недостающие карты откроются случайно.</li>
       <li>Общее обсуждение.</li><li>Голосование: кого не берём. Ничья — оправдания и переголосование, снова ничья — решает ведущий.</li></ol>
       ${v.schedule ? `<p class="small">Изгоняем по раундам: ${v.schedule.map((k, i) => `${i + 1}-й — ${k}`).join(', ')}. Мест в убежище: ${v.capacity}.</p>` : ''}</div>
     <div class="card"><div class="muted small">Катастрофа</div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p>
@@ -798,8 +819,8 @@ if ('serviceWorker' in navigator && !qs.has('local') && location.protocol === 'h
 // ---------- обучение ----------
 const TOUR_KEY = 'kovcheg-tour';
 const TOUR = [
-  ['☢️', 'Катастрофа уже случилась', 'Есть убежище, но мест в нём — на половину игроков. За 5 раундов вы решаете, кто туда попадёт.'],
-  ['🃏', 'У вас 8 скрытых карт', 'Профессия, здоровье, хобби, багаж и другие. В свой ход раскройте хотя бы одну (в 1-м раунде — профессию) и убедите всех, что без вас не выжить. Ещё есть 2 спецусловия — козыри на один раз.'],
+  ['☢️', 'Катастрофа уже случилась', 'Есть убежище, но мест в нём — на половину игроков. За 4 раунда вы решаете, кто туда попадёт.'],
+  ['🃏', 'У вас 8 скрытых карт', 'Профессия, здоровье, хобби, багаж и другие. В свой ход раскройте 2 карты (в 1-м раунде первой — профессию) и убедите всех, что без вас не выжить. Ещё есть 2 спецусловия — козыри на один раз.'],
   ['🗳️', 'Обсуждение и голосование', 'После речей — общее обсуждение и голосование: кого не берём. Сколько изгоняем в раунде, видно в строке сверху. Карточка «что делать сейчас» всегда подскажет следующий шаг.'],
   ['📱', 'Как собрать игру', 'Один создаёт комнату, остальные входят по коду, ссылке или QR-коду. Игра хранится на телефоне ведущего — ему нельзя сворачивать её до конца партии.'],
 ];

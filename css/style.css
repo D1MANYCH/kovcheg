@@ -145,6 +145,7 @@ details summary{cursor:pointer;margin:2px 0;color:var(--acc);font-weight:600}
 .cnt{font-size:13px;font-weight:700;color:var(--onacc);background:var(--bad);border-radius:10px;padding:1px 7px}
 /* план раундов */
 .rds{display:flex;gap:4px;float:right;margin-left:8px;cursor:pointer}
+.sched{border-collapse:collapse;margin:6px 0;text-align:center}.sched th{text-align:left;font-weight:500;color:var(--muted);padding:2px 8px 2px 0}.sched td{padding:2px 8px;border-left:1px solid var(--line,#8884)}
 .rd{display:flex;flex-direction:column;align-items:center;min-width:22px;border-radius:6px;padding:1px 3px;font-size:12px;line-height:1.1;color:var(--text)}
 .rd small{font-size:10px}.rd.past{opacity:.45}.rd.cur{background:var(--acc);color:var(--onacc)}
 /* игроки */

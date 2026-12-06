@@ -12,7 +12,8 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 export const MIN_PLAYERS = 2; // для теста; рекомендуется 4+
 export const MAX_PLAYERS = 16;
-export const TOTAL_ROUNDS = 5;
+export const TOTAL_ROUNDS = 4;
+export const REVEALS_PER_ROUND = 2;
 
 // ---------- генерация карт ----------
 const pack = st => st.settings.pack || 'classic';
@@ -117,7 +118,7 @@ export function createState(code, hostId, hostName, hostPlays = true) {
     settings: { speechSec: 60, discussSec: 120, revealOnExile: true, pack: 'classic' },
     players: [], log: [], decks: {},
     round: 0, totalRounds: TOTAL_ROUNDS, schedule: [], kicked: 0,
-    stage: null, order: [], speaker: 0, turnRevealed: false, timerEnd: null,
+    stage: null, order: [], speaker: 0, turnReveals: 0, timerEnd: null,
     vote: null, lastResult: null, flags: newFlags(),
     catastrophe: null, bunker: null, threat: null, startCount: 0, capacityBonus: 0,
   };
@@ -144,7 +145,7 @@ export function makeSchedule(n, rounds = TOTAL_ROUNDS) {
   const s = new Array(rounds).fill(0);
   let k = n - Math.max(1, Math.floor(n / 2));
   let i = rounds - 1;
-  while (k > 0) { s[i]++; k--; i--; if (i < 1) i = rounds - 1; }
+  while (k > 0) { s[i]++; k--; i--; if (i < 0) i = rounds - 1; }
   return s;
 }
 
@@ -185,7 +186,7 @@ function nextRound(st) {
   const shift = (st.round - 1) % Math.max(1, ids.length);
   st.order = ids.slice(shift).concat(ids.slice(0, shift));
   st.speaker = 0;
-  st.turnRevealed = false;
+  st.turnReveals = 0;
   st.vote = null;
   st.stage = 'reveal';
   setTimer(st, st.settings.speechSec);
@@ -214,10 +215,32 @@ function afterSpeeches(st) {
   setTimer(st, st.settings.discussSec);
 }
 
+// сколько карт игрок должен раскрыть за ход: 2 или сколько осталось скрытых
+export function turnQuota(st, p) {
+  const hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]).length;
+  return Math.min(REVEALS_PER_ROUND, (st.turnReveals || 0) + hidden);
+}
+
+// время речи вышло: недостающие карты раскрываются случайно, ход переходит дальше
+function timeUp(st) {
+  if (st.stage === 'reveal') {
+    const p = P(st, st.order[st.speaker]);
+    if (p) {
+      while ((st.turnReveals || 0) < turnQuota(st, p)) {
+        const hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]);
+        const k = st.round === 1 && !p.revealed.prof ? 'prof' : pick(hidden);
+        p.revealed[k] = true; st.turnReveals = (st.turnReveals || 0) + 1;
+        log(st, `Время вышло — у ${p.name} раскрыто «${CAT_NAME[k]}»: ${p.cards[k]}`);
+      }
+    }
+  }
+  endTurn(st);
+}
+
 function endTurn(st) {
   if (st.stage === 'reveal' || st.stage === 'justify') {
     st.speaker++;
-    st.turnRevealed = false;
+    st.turnReveals = 0;
     if (st.speaker >= st.order.length) {
       if (st.stage === 'reveal') afterSpeeches(st);
       else startVote(st, st.vote.candidates, true);
@@ -417,10 +440,11 @@ export function handle(st, pid, a) {
       if (!me.alive) throw err('Вы изгнаны');
       if (!(a.cat in me.revealed)) throw err('Нет такой карты');
       if (me.revealed[a.cat]) return;
-      const myTurn = st.stage === 'reveal' && st.order[st.speaker] === pid;
-      if (myTurn && st.round === 1 && !st.turnRevealed && a.cat !== 'prof' && !me.revealed.prof) throw err('В первом раунде сначала раскрывается профессия');
+      if (!(st.stage === 'reveal' && st.order[st.speaker] === pid)) throw err('Карты раскрываются в свой ход');
+      if (st.round === 1 && a.cat !== 'prof' && !me.revealed.prof) throw err('В первом раунде сначала раскрывается профессия');
+      if ((st.turnReveals || 0) >= REVEALS_PER_ROUND) throw err(`За ход раскрывается ${REVEALS_PER_ROUND} карты`);
       me.revealed[a.cat] = true;
-      if (myTurn) st.turnRevealed = true;
+      st.turnReveals = (st.turnReveals || 0) + 1;
       log(st, `${me.name} раскрывает «${CAT_NAME[a.cat]}»: ${me.cards[a.cat]}`);
       return;
     }
@@ -429,7 +453,7 @@ export function handle(st, pid, a) {
       const cur = st.order[st.speaker];
       if (!(st.stage === 'reveal' || st.stage === 'justify')) throw err('Сейчас не ход');
       if (cur !== pid && !isHost) throw err('Сейчас не ваш ход');
-      if (cur === pid && st.stage === 'reveal' && !st.turnRevealed && !isHost) throw err('Раскройте хотя бы одну карту');
+      if (cur === pid && st.stage === 'reveal' && (st.turnReveals || 0) < turnQuota(st, me) && !isHost) throw err(`Раскройте ${turnQuota(st, me)} карты`);
       endTurn(st);
       return;
     }
@@ -460,7 +484,7 @@ export function handle(st, pid, a) {
       else { const t = P(st, a.target); if (t) { if (t.alive) exileManual(st, t); } }
       return;
     case 'startVote': needHost(); inGame();
-      if (!['discuss', 'reveal', 'roundEnd'].includes(st.stage)) throw err('Сейчас нельзя');
+      if (!['discuss', 'roundEnd'].includes(st.stage)) throw err('Голосование — после речей');
       startVote(st, alive(st).map(p => p.id)); return;
     case 'closeVote': needHost(); inGame(); if (st.stage !== 'vote') throw err('Голосование не идёт'); closeVote(st); return;
     case 'restartVote': needHost(); inGame(); if (st.stage !== 'vote') throw err('Голосование не идёт'); st.vote.votes = {}; log(st, 'Ведущий перезапустил голосование.'); return;
@@ -469,6 +493,9 @@ export function handle(st, pid, a) {
       else { st.vote = null; log(st, 'Ведущий решил никого не изгонять.'); st.kicked++; afterExile(st); }
       return;
     case 'skipSpeaker': needHost(); inGame(); endTurn(st); return;
+    case 'timeUp': needHost(); inGame();
+      if (!(st.stage === 'reveal' || st.stage === 'justify') || st.paused || !st.timerEnd || Date.now() < st.timerEnd - 1000) return;
+      timeUp(st); return;
     case 'toDiscuss': needHost(); inGame(); afterSpeeches(st); return;
     case 'nextRound': needHost(); inGame(); proceedRound(st); return;
     case 'timer': needHost(); setTimer(st, +a.sec || 0); return;
@@ -602,7 +629,7 @@ export function viewFor(st, pid, online = {}) {
     me: pid, now: Date.now(), code: st.code, phase: st.phase, hostId: st.hostId, hostPlays: st.hostPlays,
     settings: st.settings, players: ps, log: st.log.slice(-120),
     round: st.round, totalRounds: st.totalRounds, schedule: st.schedule || null, kicksLeft: st.phase === 'game' ? kicksLeft(st) : 0,
-    stage: st.stage, order: st.order, speaker: st.speaker, turnRevealed: st.turnRevealed, timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
+    stage: st.stage, order: st.order, speaker: st.speaker, turnReveals: st.turnReveals || 0, revealsPerRound: REVEALS_PER_ROUND, timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
     capacity: st.phase === 'lobby' ? null : capacity(st), aliveCount: alive(st).length,
     vote: st.vote ? {
       candidates: st.vote.candidates, isRevote: st.vote.isRevote,
