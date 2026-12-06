@@ -90,6 +90,15 @@ main.chat{padding-bottom:12px}
 .msg.out .bub{background:var(--out);border-radius:16px 16px 4px 16px}
 .who{font-size:13px;font-weight:600;margin-bottom:1px}
 .bub .tm{float:right;font-size:11px;color:var(--muted);margin:6px 0 -4px 10px}
+.bub.emo{font-size:34px;line-height:1.15;background:none;box-shadow:none;padding:0 4px}
+.composer{position:sticky;bottom:calc(58px + env(safe-area-inset-bottom));background:var(--bg);padding:6px 0 4px;margin-top:6px}
+.reacts{display:flex;gap:4px;overflow-x:auto;padding-bottom:6px}
+.reacts button{flex:none;background:var(--panel);border:0;border-radius:16px;font-size:20px;line-height:1;padding:5px 9px;cursor:pointer;box-shadow:0 1px 1px #0000001a}
+.composer .row{display:flex;gap:6px}
+.composer input{flex:1;min-width:0;font:inherit;font-size:16px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:9px 14px}
+.composer .send{flex:none;width:42px;height:42px;padding:0;border-radius:50%;margin:0}
+nav.tabs button{position:relative}
+nav.tabs .badge{position:absolute;top:3px;left:calc(50% + 6px);background:var(--bad);color:#fff;font-style:normal;font-size:11px;font-weight:600;min-width:18px;height:18px;line-height:18px;border-radius:9px;padding:0 5px}
 /* диагностика */
 .srv{list-style:none;padding:0;margin:0}
 .srv li{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}.srv li:last-child{border:0}
