@@ -6,6 +6,8 @@ const ICE = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 const LOCAL = new URLSearchParams(location.search).has('local');
+// PeerJS принимает в ID только латиницу и цифры, а код комнаты — кириллица
+const peerId = code => PREFIX + Array.from(code, c => c.codePointAt(0).toString(36)).join('');
 const peerOpts = () => ({ debug: 1, config: { iceServers: ICE } });
 
 export class HostNet {
@@ -31,7 +33,7 @@ export class HostNet {
     setTimeout(() => this.onStatus?.('online'));
   }
   startPeer() {
-    this.peer = new Peer(PREFIX + this.code, peerOpts());
+    this.peer = new Peer(peerId(this.code), peerOpts());
     this.peer.on('open', () => { this.attempts = 0; this.onStatus?.('online'); });
     this.peer.on('disconnected', () => { this.onStatus?.('reconnecting'); setTimeout(() => !this.peer.destroyed && this.peer.reconnect(), 1500); });
     this.peer.on('error', e => {
@@ -44,7 +46,7 @@ export class HostNet {
         this.onStatus?.('reconnecting');
         if (this.peer.destroyed) setTimeout(() => this.startPeer(), 3000);
       }
-      else console.warn(e);
+      else { console.warn(e); this.onStatus?.('Ошибка сети: ' + e.type); }
     });
     this.peer.on('connection', conn => {
       const key = conn.connectionId;
@@ -106,13 +108,14 @@ export class ClientNet {
       this.peer.on('disconnected', () => !this.peer.destroyed && this.peer.reconnect());
       this.peer.on('error', e => {
         if (e.type === 'peer-unavailable') this.onStatus('nohost');
-        else this.onStatus('reconnecting');
+        else if (['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected'].includes(e.type)) this.onStatus('reconnecting');
+        else { console.warn(e); this.onStatus('Ошибка сети: ' + e.type); }
       });
     } else this.dial();
   }
   dial() {
     this.conn?.close();
-    const conn = this.conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json' });
+    const conn = this.conn = this.peer.connect(peerId(this.code), { reliable: true, serialization: 'json' });
     this.rawSend = m => conn.open && conn.send(m);
     conn.on('open', () => { this.last = Date.now(); this.onStatus('connected'); this.onConnected?.(); });
     conn.on('data', msg => { this.last = Date.now(); if (msg && msg.t !== 'ping') this.onMessage(msg); });
