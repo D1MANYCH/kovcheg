@@ -45,6 +45,8 @@ class Bus {
   get up() { return this.links.some(l => l.c.connected); }
   // ok — подключён; peer — от собеседника были сообщения за последние 15 с; tries — неудачных попыток
   report() { const now = Date.now(); return this.links.map(l => ({ name: l.name, port: l.port, ok: l.c.connected, peer: now - l.rx < 15000, tries: l.tries, err: l.c.connected ? '' : l.err })); }
+  // после сворачивания/блокировки: переподключить упавшие соединения сразу, не дожидаясь таймера
+  wake() { for (const { c } of this.links) if (!c.connected && !c.disconnecting) c.reconnect(); }
   end() { for (const { c } of this.links) c.end(true); }
 }
 
@@ -84,6 +86,7 @@ export class HostNet {
   send(key, msg) { this.conns.get(key)?.send(msg); }
   drop(key) { this.conns.delete(key); }
   brokers() { return this.bus ? this.bus.report() : []; }
+  wake() { this.bus?.wake(); }
   destroy() { clearInterval(this.tick); this.bc?.close(); this.bus?.end(); }
 }
 
@@ -124,11 +127,12 @@ export class ClientNet {
     this.rawSend({ t: 'ping' });
     const silent = Date.now() - (this.last || this.started);
     if (silent > 12000) {
-      this.set(this.last ? 'reconnecting' : (this.bus && !this.bus.up ? 'nonet' : 'nohost'));
+      this.set(this.bus && !this.bus.up ? (this.last ? 'reconnecting' : 'nonet') : (this.last ? 'hostlost' : 'nohost'));
       this.onConnected?.(); // повторный hello: ведущий узнает нас по id/secret
     }
   }
   send(msg) { this.rawSend(msg); }
+  wake() { this.bus?.wake(); this.onConnected?.(); }
   brokers() { return this.bus ? this.bus.report() : []; }
   destroy() { this.alive = false; clearInterval(this.tick); this.bc?.close(); this.bus?.end(); }
 }

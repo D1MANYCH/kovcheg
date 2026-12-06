@@ -135,3 +135,8 @@ details summary{cursor:pointer;margin:2px 0;color:var(--acc);font-weight:600}
 .cl li{display:grid;grid-template-columns:96px 1fr;gap:8px;padding:5px 0;border-top:1px solid var(--line)}
 .cl .k{color:var(--muted)}.cl li.on .v{font-weight:600}
 .pli .btn.sm{margin-top:6px}
+/* предупреждения и QR */
+.alert{display:flex;align-items:flex-start;gap:8px;background:var(--warnbg);font-size:14px;padding:8px 6px 8px 12px;box-shadow:0 1px 0 var(--line)}
+.alert .x{font-size:14px;padding:2px 6px}
+.qr{width:200px;max-width:70vw;margin:10px auto 4px;background:#fff;padding:6px;border-radius:12px}
+.qr svg{display:block;width:100%;height:auto}
