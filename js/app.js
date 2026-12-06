@@ -1,12 +1,12 @@
 import { CATS, CAT_NAME, PACKS } from './data.js';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
 import { HostNet, ClientNet, cryptoOk } from './net.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '12';
+const VERSION = '13';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -203,7 +203,7 @@ function notify(prev, v) {
 }
 let hurried = '';
 function checkHurry() {
-  if (!view?.timerEnd || view.phase !== 'game' || !myTurnIn(view)) return;
+  if (!view?.timerEnd || view.paused || view.phase !== 'game' || !myTurnIn(view)) return;
   const left = (view.timerEnd - (Date.now() + offset)) / 1000, key = `${view.round}-${view.stage}-${view.speaker}-${view.timerEnd}`;
   if (left <= 10 && left > 0 && hurried !== key) { hurried = key; signal('hurry'); }
 }
@@ -215,12 +215,13 @@ async function keepAwake() {
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (!net) return;
-  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); if (session?.role === 'host' && st) { pause(st); broadcast(); } return; }
   keepAwake();
   net.wake?.();
   if (session?.role === 'host' && st) {
+    resume(st);
     broadcast();
-    if (hiddenAt && Date.now() - hiddenAt > 3000) toast('Игра была свёрнута — игроки на это время теряли связь');
+    if (hiddenAt && Date.now() - hiddenAt > 3000) toast('Игра снова идёт — у игроков была пауза');
   }
   hiddenAt = 0;
 });
@@ -254,7 +255,7 @@ const players = () => view.players.filter(p => !p.spectator);
 
 function timerTxt() {
   if (!view?.timerEnd) return '';
-  const s = Math.max(0, Math.round((view.timerEnd - (Date.now() + offset)) / 1000));
+  const s = Math.max(0, Math.round((view.paused && view.pausedLeft != null ? view.pausedLeft : view.timerEnd - (Date.now() + offset)) / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 setInterval(() => { checkHurry(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
@@ -311,11 +312,12 @@ function header() {
 }
 
 function alertBar() {
-  if (session.role === 'host') return view.phase === 'final' || hostTipHidden ? '' : `<div class="alert">📱 Игра хранится на вашем телефоне. Не сворачивайте её и не гасите экран, иначе у игроков пропадёт связь.<button class="x" data-act="hideTip" aria-label="Скрыть">✕</button></div>`;
-  if (status === 'hostlost') {
+  if (session.role === 'host') return view.phase === 'final' || hostTipHidden ? '' : `<div class="alert">📱 Игра хранится на вашем телефоне. Если свернёте её или погасите экран, у игроков будет пауза, пока вы не вернётесь.<button class="x" data-act="hideTip" aria-label="Скрыть">✕</button></div>`;
+  if (status === 'hostlost' || view.paused) {
     const d = deputy && view.players.find(p => p.id === deputy), sec = Math.round((Date.now() - lostAt) / 1000);
-    if (rescue && deputy === view.me) return `<div class="alert warn"><div>Ведущий не на связи ${sec} с. Если его телефон сел, продолжите игру сами — у вас есть копия партии.
+    if (status === 'hostlost' && rescue && deputy === view.me) return `<div class="alert warn"><div>${view.paused ? 'Ведущий свернул игру и' : 'Ведущий'} не на связи ${sec} с. Если его телефон сел, продолжите игру сами — у вас есть копия партии.
       ${sec >= 20 ? '<button class="btn sm" data-act="takeover">Стать ведущим</button>' : '<span class="muted">Кнопка появится через несколько секунд.</span>'}</div></div>`;
+    if (view.paused) return `<div class="alert">⏸ Ведущий свернул игру — пауза${view.timerEnd ? ', таймер остановлен' : ''}. Ждём его возвращения, всё продолжится само.${status === 'hostlost' && d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
     return `<div class="alert warn">Ведущий не на связи — возможно, свернул игру или погас экран. Ждём, всё вернётся само.${d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
   }
   return '';

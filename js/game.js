@@ -189,6 +189,18 @@ function nextRound(st) {
 
 function setTimer(st, sec) { st.timerEnd = sec ? Date.now() + sec * 1000 : null; }
 
+// ведущий свернул игру: замораживаем таймер, игроки видят паузу
+export function pause(st) {
+  if (st.paused) return;
+  st.paused = true;
+  st.pausedLeft = st.timerEnd ? Math.max(0, st.timerEnd - Date.now()) : null;
+}
+export function resume(st) {
+  if (!st.paused) return;
+  if (st.pausedLeft != null && st.timerEnd) st.timerEnd = Date.now() + st.pausedLeft;
+  st.paused = false; st.pausedLeft = null;
+}
+
 function kicksLeft(st) { return (st.schedule[st.round - 1] || 0) - st.kicked; }
 
 function afterSpeeches(st) {
@@ -493,6 +505,7 @@ export function takeOver(st, pid) {
   if (!st.hostPlays) { st.players = st.players.filter(p => p.id !== st.hostId); st.hostPlays = true; }
   st.hostId = pid;
   st.epoch = (st.epoch || 0) + 1;
+  resume(st);
   log(st, `Ведущим стал ${nu.name}`);
 }
 
@@ -528,7 +541,7 @@ export function viewFor(st, pid, online = {}) {
     me: pid, now: Date.now(), code: st.code, phase: st.phase, hostId: st.hostId, hostPlays: st.hostPlays,
     settings: st.settings, players: ps, log: st.log.slice(-120),
     round: st.round, totalRounds: st.totalRounds, schedule: st.schedule || null, kicksLeft: st.phase === 'game' ? kicksLeft(st) : 0,
-    stage: st.stage, order: st.order, speaker: st.speaker, turnRevealed: st.turnRevealed, timerEnd: st.timerEnd,
+    stage: st.stage, order: st.order, speaker: st.speaker, turnRevealed: st.turnRevealed, timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
     capacity: st.phase === 'lobby' ? null : capacity(st), aliveCount: alive(st).length,
     vote: st.vote ? {
       candidates: st.vote.candidates, isRevote: st.vote.isRevote,
