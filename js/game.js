@@ -28,6 +28,10 @@ function genBio(st) {
   const male = Math.random() < 0.5;
   const age = genAge(st);
   let s = `${male ? 'Мужчина' : 'Женщина'}, ${age} ${ageWord(age)}`;
+  if (pack(st) !== 'family') {
+    const o = Math.random();
+    s += ', ' + (o < 0.75 ? 'гетеро' : o < 0.85 ? (male ? 'бисексуал' : 'бисексуалка') : o < 0.95 ? (male ? 'гей' : 'лесбиянка') : (male ? 'асексуал' : 'асексуалка'));
+  }
   const r = pack(st) === 'family' ? 1 : Math.random();
   if (r < 0.15) s += male ? ', бесплоден' : ', бесплодна';
   else if (!male && age < 45 && r < 0.27) s += `, беременна (${1 + rnd(8)} мес.)`;

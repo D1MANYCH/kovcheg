@@ -1,12 +1,14 @@
 import { CATS, CAT_NAME, PACKS } from './data.js';
+import { cardInfo } from './info.js';
 import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
 import { HostNet, ClientNet, cryptoOk } from './net.js';
 
 const $ = s => document.querySelector(s);
+const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div class="hint">${esc(i.hint)}</div>` : ''; };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '14';
+const VERSION = '15';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -474,8 +476,8 @@ function stageLine() {
 function finalPanel() {
   const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), vd = v.verdict;
   const card = p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
-    <div class="cs">${esc(p.cards.prof || '')}</div>
-    <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}</span></li>`).join('')}</ul></div></li>`;
+    <div class="cs">${esc(p.cards.prof || '')}${hint('prof', p.cards.prof)}</div>
+    <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}${hint(c.key, p.cards[c.key])}</span></li>`).join('')}</ul></div></li>`;
   let verdict = '';
   if (vd) {
     const n = vd.yes + vd.no, res = vd.yes > vd.no ? ['ok', 'Команда справится!'] : vd.yes < vd.no ? ['bad', 'Команда не справится'] : ['', 'Мнения разделились'];
@@ -528,7 +530,7 @@ function actionPanel() {
       const hidden = CATS.filter(c => !m.revealed[c.key] && (!first || c.key === 'prof'));
       g = `<div class="card hl guide"><div class="gt">Ваш ход</div>
         <ol class="steps"><li class="${v.turnRevealed ? 'done' : ''}">Раскройте ${first ? '<b>профессию</b>' : 'карту (можно несколько)'}:</li></ol>
-        <div class="chips">${hidden.map(c => `<button class="chip" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}</button>`).join('') || '<span class="muted small">Всё раскрыто</span>'}</div>
+        <div class="chips">${hidden.map(c => `<button class="chip" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</button>`).join('') || '<span class="muted small">Всё раскрыто</span>'}</div>
         <ol class="steps" start="2"><li>Расскажите, чем вы полезны в убежище.</li><li>Нажмите «Я закончил».</li></ol>
         <button class="btn" data-act="endTurn" ${v.turnRevealed ? '' : 'disabled'}>Я закончил</button></div>`;
     } else {
@@ -598,7 +600,7 @@ function meTab() {
   return `${status}${fl.length ? `<div class="card small">В этом раунде: ${fl.join(', ')}</div>` : ''}
     <div class="cap">Ваши карты</div>
     <ul class="cards group">${CATS.map(c => `<li class="${m.revealed[c.key] ? 'open' : ''}">
-      <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}</div>
+      <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</div>
       ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (m.alive && view.phase === 'game' ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
     </li>`).join('')}</ul>
     <div class="cap">Спецусловия</div>
@@ -620,7 +622,7 @@ function playersTab() {
       ${view.vote && view.vote.voted.includes(p.id) ? '<span class="tick">✓ голос</span>' : ''}<span class="r muted">${open ? '▲' : '▼'}</span></div>
     <div class="cs ${p.alive && p.online ? 'on' : ''}" data-act="plToggle" data-id="${p.id}">${!p.alive ? '<span class="bad">изгнан</span> · ' : !p.online ? '<span class="muted">не в сети</span> · ' : ''}${prof ? esc(prof) + ' · ' : ''}открыто ${n} из ${CATS.length}</div>
     <div class="bar8">${CATS.map(c => `<i class="${p.revealed[c.key] ? 'on' : ''}" title="${c.name}"></i>`).join('')}</div>
-    ${open ? `<ul class="cl">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'on' : ''}"><span class="k">${c.name}</span><span class="v">${p.revealed[c.key] ? esc(p.cards[c.key]) : p.cards[c.key] != null ? `${esc(p.cards[c.key])} <span class="muted">(видно только ${p.id === view.me ? 'вам' : 'ведущему'})</span>` : '<span class="muted">🔒 скрыто</span>'}</span></li>`).join('')}</ul>
+    ${open ? `<ul class="cl">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'on' : ''}"><span class="k">${c.name}</span><span class="v">${p.revealed[c.key] ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : p.cards[c.key] != null ? `${esc(p.cards[c.key])} <span class="muted">(видно только ${p.id === view.me ? 'вам' : 'ведущему'})</span>${hint(c.key, p.cards[c.key])}` : '<span class="muted">🔒 скрыто</span>'}</span></li>`).join('')}</ul>
       ${p.specials.filter(s => !s.hidden).map(s => `<div class="small ${s.used ? 'muted' : ''}">⚡ ${esc(s.title)}${s.used ? ' (использовано)' : ''}</div>`).join('')}
       ${isHost() && view.phase === 'game' ? (p.alive ? `<button class="btn sm warn" data-act="exile" data-id="${p.id}">Изгнать вручную</button>` : `<button class="btn sm ghost" data-act="revive" data-id="${p.id}">Вернуть в игру</button>`) : ''}` : ''}
   </div></li>`; }).join('')}</ul>`;
@@ -636,7 +638,7 @@ function bunkerTab() {
       <p class="small">Провести в убежище: <b>${esc(c.stay)}</b><br>Выжило: <b>${esc(c.survivors)}</b></p></div>
     <div class="card"><div class="muted small">Убежище</div>
       <p>Площадь: <b>${b.area} м²</b> · Еды на <b>${b.months} мес.</b> · Мест: <b>${v.capacity}</b></p>
-      <ul class="list">${b.features.map(f => `<li>${esc(f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
+      <ul class="list">${b.features.map(f => `<li>${esc(f)}${hint('features', f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
     ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat)}</p></div>` : ''}`;
 }
 
@@ -682,7 +684,7 @@ function hostTab() {
     ${players().map(p => `<div class="card pl ${p.alive ? '' : 'dead'}">
       <div class="plh" data-act="toggleAdmin" data-id="${p.id}">${ava(p.name, p.id, 'sm')}<b>${esc(p.name)}</b> ${p.alive ? '' : '<span class="tag bad">изгнан</span>'} <span class="r muted">${openAdmin === p.id ? '▲' : '▼'}</span></div>
       ${openAdmin === p.id ? `<ul class="cards">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'open' : ''}"><div class="cat">${c.name}</div>
-          <div class="val">${p.cards[c.key] != null ? esc(p.cards[c.key]) : '<span class="muted">скрыто</span>'}</div>
+          <div class="val">${p.cards[c.key] != null ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : '<span class="muted">скрыто</span>'}</div>
           <div class="btns"><button class="btn sm ghost" data-act="toggleReveal" data-id="${p.id}" data-cat="${c.key}">${p.revealed[c.key] ? 'Скрыть' : 'Раскрыть'}</button>
           <button class="btn sm ghost" data-act="reroll" data-id="${p.id}" data-cat="${c.key}">Новая</button>
           <button class="btn sm ghost" data-act="setCard" data-id="${p.id}" data-cat="${c.key}">Своя</button></div></li>`).join('')}</ul>
