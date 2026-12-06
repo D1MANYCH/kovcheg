@@ -1,4 +1,4 @@
-import { CATS, CAT_NAME } from './data.js';
+import { CATS, CAT_NAME, PACKS } from './data.js';
 import { createState, addPlayer, handle, viewFor, cleanName, takeOver, MAX_PLAYERS, MIN_PLAYERS } from './game.js';
 import { HostNet, ClientNet, cryptoOk } from './net.js';
 
@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '10';
+const VERSION = '11';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -361,6 +361,7 @@ function lobbyScreen() {
   const ps = view.players;
   const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(view.code)}${qs.has('local') ? '&local' : ''}`;
   const n = players().length;
+  const pk = PACKS[view.settings.pack] ? view.settings.pack : 'classic';
   return `<main>
     <div class="group center invite">
       <div class="muted small">Код комнаты</div><div class="bigcode">${esc(view.code)}</div>
@@ -372,6 +373,9 @@ function lobbyScreen() {
       <div class="cs ${p.online ? 'on' : ''}">${p.online ? 'в сети' : 'не в сети'}</div></div>
       ${isHost() && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul>
     <button class="btn ghost" data-act="rename">Сменить имя</button>
+    <div class="cap">Набор карт</div>
+    <div class="group packs">${isHost() ? Object.entries(PACKS).map(([k, p]) => `<button class="pk${pk === k ? ' on' : ''}" data-act="pack" data-v="${k}"><b>${p.name}</b><span class="small muted">${p.desc}</span></button>`).join('')
+      : `<div class="pk on"><b>${PACKS[pk].name}</b><span class="small muted">${PACKS[pk].desc}</span></div>`}</div>
     ${isHost() ? `<div class="cap">Настройки</div><div class="group">
       <label class="row">Время речи, сек <input type="number" id="sp" value="${view.settings.speechSec}" min="0" max="600"></label>
       <label class="row">Время обсуждения, сек <input type="number" id="ds" value="${view.settings.discussSec}" min="0" max="600"></label>
@@ -666,6 +670,7 @@ document.addEventListener('click', e => {
         <ul class="chats pick">${list.map(p => `<li data-v="${p.id}">${ava(p.name, p.id, 'sm')}<div class="ci"><b>${esc(p.name)}</b></div></li>`).join('')}</ul>`, handoff);
     }
     case 'react': return dispatch({ type: 'chat', text: b.dataset.v });
+    case 'pack': return dispatch({ type: 'settings', settings: { pack: b.dataset.v } });
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
     case 'tourSkip': return showTour(-1);
