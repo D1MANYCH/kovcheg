@@ -1,6 +1,6 @@
 import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=17';
 import { cardInfo } from './info.js?v=17';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, TOTAL_ROUNDS, REVEALS_PER_ROUND } from './game.js?v=17';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, RULES, rulesOf, roundsOf } from './game.js?v=18';
 import { HostNet, ClientNet, cryptoOk } from './net.js?v=17';
 
 const $ = s => document.querySelector(s);
@@ -8,7 +8,7 @@ const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div cl
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '17';
+const VERSION = '18';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -395,8 +395,8 @@ function diagCard() {
 
 function testBar() {
   if (!st?.test) return '';
-  return `<div class="testbar"><label>👁 Смотреть как <select id="tAs">${st.players.map(p => `<option value="${p.id}"${p.id === (viewAs || st.hostId) ? ' selected' : ''}>${esc(p.name)}${p.id === st.hostId ? ' (ведущий)' : ''}</option>`).join('')}</select></label>
-    <label><input type="checkbox" id="tAuto" ${botsAuto ? 'checked' : ''}> Боты ходят сами</label>
+  return `<div class="testbar"><label>👁 <span class="tl">Смотреть как</span> <select id="tAs">${st.players.map(p => `<option value="${p.id}"${p.id === (viewAs || st.hostId) ? ' selected' : ''}>${esc(p.name)}${p.id === st.hostId ? ' (ведущий)' : ''}</option>`).join('')}</select></label>
+    <label><input type="checkbox" id="tAuto" ${botsAuto ? 'checked' : ''}> Боты сами</label>
     ${st.phase === 'lobby' ? '<button class="btn sm ghost" data-act="addBot">+ бот</button>' : '<button class="btn sm ghost" data-act="botStep">Ход бота</button>'}</div>`;
 }
 
@@ -405,7 +405,7 @@ function waitScreen() {
     <button class="btn ghost" data-act="cancel">Отменить</button></main>`;
 }
 
-const HOWTO = `<ol class="howto"><li style="--cc:#4f8ef7"><b>8 тайных карт</b><span>профессия, здоровье, багаж…</span></li><li style="--cc:#8b5cf6"><b>Раскрывайте и убеждайте</b><span>по 2 карты за ход</span></li><li style="--cc:#e8833a"><b>Голосуйте</b><span>кого не берём в убежище</span></li></ol>`;
+const HOWTO = `<ol class="howto"><li style="--cc:#4f8ef7"><b>8 тайных карт</b><span>профессия, здоровье, багаж…</span></li><li style="--cc:#8b5cf6"><b>Раскрывайте и убеждайте</b><span>карту за картой, по очереди</span></li><li style="--cc:#e8833a"><b>Голосуйте</b><span>кого не берём в убежище</span></li></ol>`;
 
 function homeScreen() {
   const saved = session?.code;
@@ -453,6 +453,9 @@ function lobbyScreen() {
       <div class="cs ${p.online ? 'on' : ''}">${p.online ? 'в сети' : 'не в сети'}</div></div>
       ${isHost() && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul>
     <button class="btn ghost" data-act="rename">Сменить имя</button>
+    <div class="cap">Правила</div>
+    <div class="group packs">${isHost() ? Object.entries(RULES).map(([k, r]) => `<button class="pk${rulesOf(view) === k ? ' on' : ''}" data-act="rules" data-v="${k}"><b>${r.name}</b><span class="small muted">${r.desc}</span></button>`).join('')
+      : `<div class="pk on"><b>${RULES[rulesOf(view)].name}</b><span class="small muted">${RULES[rulesOf(view)].desc}</span></div>`}</div>
     <div class="cap">Набор карт</div>
     <div class="group packs">${isHost() ? Object.entries(PACKS).map(([k, p]) => `<button class="pk${pk === k ? ' on' : ''}" data-act="pack" data-v="${k}"><b>${p.name}</b><span class="small muted">${p.desc}</span></button>`).join('')
       : `<div class="pk on"><b>${PACKS[pk].name}</b><span class="small muted">${PACKS[pk].desc}</span></div>`}</div>
@@ -465,7 +468,7 @@ function lobbyScreen() {
       <label class="row"><input type="checkbox" id="hp" ${view.hostPlays ? 'checked' : ''}> Ведущий тоже играет</label>
       <button class="btn ghost" data-act="saveSettings">Сохранить</button>
       <button class="btn" data-act="start" ${n < MIN_PLAYERS ? 'disabled' : ''}>Начать игру</button>
-      <p class="muted small">Рекомендуется 4–16 игроков. ${TOTAL_ROUNDS} раунда, за ход — ${REVEALS_PER_ROUND} карты.</p>
+      <p class="muted small">Рекомендуется 4–16 игроков. В 1-м раунде знакомимся, голосования нет.</p>
       ${n >= MIN_PLAYERS ? scheduleTable(n) : ''}
     </div>` : `<div class="sys">Ждём, пока ведущий начнёт игру…</div><div class="cap">Как пройдёт игра</div><div class="group">${HOWTO}</div>`}
   </main>`;
@@ -473,7 +476,7 @@ function lobbyScreen() {
 
 // изгнания по раундам для текущего числа игроков
 function scheduleTable(n) {
-  const s = makeSchedule(n), kicks = s.reduce((a, b) => a + b, 0);
+  const s = makeSchedule(n, roundsOf(view)), kicks = s.reduce((a, b) => a + b, 0);
   return `<table class="sched small"><tr><th>Раунд</th>${s.map((_, i) => `<td>${i + 1}</td>`).join('')}</tr>
     <tr><th>Изгоняем</th>${s.map(k => `<td>${k || '—'}</td>`).join('')}</tr></table>
     <p class="muted small">При ${n} игроках в убежище попадут ${n - kicks}.</p>`;
@@ -488,7 +491,7 @@ function stageLine() {
     case 'reveal': return `<div class="stage">Говорит: <b>${esc(sp?.name)}</b>${sp?.id === v.me ? ' (вы)' : ''}${t}</div>`;
     case 'justify': return `<div class="stage warn">Оправдывается: <b>${esc(sp?.name)}</b>${t}</div>`;
     case 'discuss': return `<div class="stage">Общее обсуждение${t}</div>`;
-    case 'vote': return `<div class="stage warn">${v.vote.isRevote ? 'Переголосование' : 'Голосование'}: ${v.vote.voted.length} проголосовали</div>`;
+    case 'vote': return `<div class="stage warn">${v.vote.isRevote ? 'Переголосование' : 'Кого не берём?'} <b>${v.vote.voted.length} из ${v.aliveCount}</b> <span class="muted small">проголосовали</span></div>`;
     case 'hostpick': return `<div class="stage warn">Ничья — решает ведущий</div>`;
     case 'roundEnd': return `<div class="stage">Раунд ${v.round} завершён</div>`;
   }
@@ -525,8 +528,9 @@ const nKick = n => `${n} ${n === 1 ? 'игрока' : 'игроков'}`;
 function roundPlan() {
   const v = view;
   if (!v.schedule) return '';
-  const dots = v.schedule.map((k, i) => `<span class="rd ${i + 1 < v.round ? 'past' : i + 1 === v.round ? 'cur' : ''}"><b>${i + 1}</b><small>${k ? '−' + k : '—'}</small></span>`).join('');
-  return `<div class="rds" data-tab="bunker" title="План раундов">${dots}</div>`;
+  const fin = v.phase === 'final';
+  const dots = v.schedule.map((k, i) => `<span class="rd ${fin || i + 1 < v.round ? 'past' : i + 1 === v.round ? 'cur' : ''}"><b>Раунд ${i + 1}</b><small>${k ? `изгнать ${k}` : 'без изгнания'}</small></span>`).join('');
+  return `<div class="rds" data-tab="bunker" title="План раундов — подробнее во вкладке «Убежище»">${dots}</div>`;
 }
 
 function voteRows(ids, act, sel) {
@@ -574,8 +578,8 @@ function actionPanel() {
     g = `<div class="card guide"><div class="gt">Обсуждение</div><p class="small">${k ? `Решите, кого не брать: в этом раунде изгоняем <b>${nKick(k)}</b>. ${h ? 'Когда будете готовы — нажмите «Начать голосование».' : 'Ведущий запустит голосование.'}` : `В этом раунде никого не изгоняем. ${h ? 'Нажмите «Следующий раунд».' : 'Ведущий начнёт следующий раунд.'}`}</p></div>`;
   } else if (v.stage === 'vote') {
     if (playing && m.flags.blocked) g = `<div class="card guide"><div class="gt">Голосование</div><p class="small">Вы лишены голоса в этом раунде.</p></div>`;
-    else if (playing) g = `<div class="card hl guide"><div class="gt">${v.vote.isRevote ? 'Переголосование' : 'Голосование'}: кого НЕ берём?</div>
-      <p class="small muted">Нажмите на игрока. ${m.flags.double ? 'Ваш голос считается за два. ' : ''}Голос можно поменять, пока голосуют остальные. Проголосовали: ${v.vote.voted.length}.</p>
+    else if (playing) g = `<div class="card hl guide"><div class="gt">Нажмите на того, кого не берём</div>
+      <p class="small muted">${m.flags.double ? 'Ваш голос считается за два. ' : ''}Голос можно поменять, пока голосуют остальные.</p>
       ${voteRows(v.vote.candidates.filter(id => id !== v.me), 'vote', v.vote.myVote)}</div>`;
     else g = `<div class="card guide"><div class="gt">Голосование</div><p class="small">Проголосовали: ${v.vote.voted.length}. Итог подведётся, когда проголосуют все.</p></div>`;
   } else if (v.stage === 'hostpick') {
@@ -614,10 +618,10 @@ function gameScreen() {
   if (tab === 'log') chatSeen = Math.max(chatSeen, lastT);
   const unread = v.log.filter(l => l.from && l.from !== v.me && l.t > chatSeen).length;
   const fi = { reveal: 0, justify: 2, discuss: 1, vote: 2, hostpick: 2, roundEnd: 3 }[v.stage] ?? -1;
-  const flow = v.phase === 'game' ? `<div class="flow">${['🗣 Речи', '💬 Обсуждение', '🗳 Голосование'].map((x, i) => `<span class="${i < fi ? 'done' : i === fi ? 'on' : ''}">${x}</span>`).join('<i>›</i>')}</div>` : '';
-  return `<div class="pin">${roundPlan()}${stageLine()}${flow}<div class="status">
-      <span>Раунд ${v.round}/${v.totalRounds}</span><span>Мест: ${v.capacity}</span><span>В игре: ${v.aliveCount}</span>
-      ${v.phase === 'game' ? `<span>Изгнать: ${Math.max(0, v.kicksLeft)}</span>` : ''}
+  const flow = v.phase === 'game' ? `<div class="flow">${['Речи', 'Обсуждение', kicksIn(v.round) ? 'Голосование' : 'Без голосования'].map((x, i) => `<span class="${i < fi ? 'done' : i === fi ? 'on' : ''}${i === 2 && !kicksIn(v.round) ? ' skip' : ''}">${x}</span>`).join('')}</div>` : '';
+  return `<div class="pin"><div class="pin-in">${stageLine()}${flow}
+      <div class="pfoot">${roundPlan()}<div class="nums"><span><b>${v.aliveCount}</b>в игре</span><span><b>${v.capacity}</b>мест</span>
+      ${v.phase === 'game' ? `<span class="${v.kicksLeft > 0 ? 'hot' : ''}"><b>${Math.max(0, v.kicksLeft)}</b>изгнать</span>` : ''}</div></div>
     </div></div>
     <main class="${tab === 'log' ? 'chat' : ''}">${actionPanel()}${body}</main>
     <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge">${unread > 9 ? '9+' : unread}</i>` : ''}</button>`).join('')}</nav>`;
@@ -664,7 +668,7 @@ function playersTab() {
 function bunkerTab() {
   const v = view, c = v.catastrophe, b = v.bunker;
   return `<div class="card"><div class="muted small">Как идёт раунд</div>
-      <ol class="steps"><li>По очереди каждый раскрывает 2 карты (в 1-м раунде первой — профессию) и рассказывает о себе. ${v.settings.timerOn !== false ? 'Время вышло — недостающие карты откроются случайно.' : 'Таймера нет — ход заканчивает сам игрок.'}</li>
+      <ol class="steps"><li>По очереди каждый раскрывает ${rulesOf(v) === 'quick' ? '2 карты' : 'карту (в 1-м раунде — 2)'} (в 1-м раунде первой — профессию) и рассказывает о себе. ${v.settings.timerOn !== false ? 'Время вышло — недостающие карты откроются случайно.' : 'Таймера нет — ход заканчивает сам игрок.'}</li>
       <li>Общее обсуждение.</li><li>Голосование: кого не берём. Ничья — оправдания и переголосование, снова ничья — решает ведущий.</li></ol>
       ${v.schedule ? `<p class="small">Изгоняем по раундам: ${v.schedule.map((k, i) => `${i + 1}-й — ${k}`).join(', ')}. Мест в убежище: ${v.capacity}.</p>` : ''}</div>
     <div class="card"><div class="muted small">Катастрофа</div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p>
@@ -784,6 +788,7 @@ document.addEventListener('click', e => {
     case 'react': return dispatch({ type: 'chat', text: b.dataset.v });
     case 'theme': nextTheme(); return render();
     case 'pack': return dispatch({ type: 'settings', settings: { pack: b.dataset.v } });
+    case 'rules': return dispatch({ type: 'settings', settings: { rules: b.dataset.v } });
     case 'tour': return showTour(0);
     case 'tourNext': return showTour(tourStep + 1);
     case 'tourSkip': return showTour(-1);
@@ -842,8 +847,8 @@ if ('serviceWorker' in navigator && !qs.has('local') && location.protocol === 'h
 // ---------- обучение ----------
 const TOUR_KEY = 'kovcheg-tour';
 const TOUR = [
-  ['☢️', 'Катастрофа уже случилась', 'Есть убежище, но мест в нём — на половину игроков. За 4 раунда вы решаете, кто туда попадёт.'],
-  ['🃏', 'У вас 8 скрытых карт', 'Профессия, здоровье, хобби, багаж и другие. В свой ход раскройте 2 карты (в 1-м раунде первой — профессию) и убедите всех, что без вас не выжить. Ещё есть 2 спецусловия — козыри на один раз.'],
+  ['☢️', 'Катастрофа уже случилась', 'Есть убежище, но мест в нём — на половину игроков. За несколько раундов вы решаете, кто туда попадёт.'],
+  ['🃏', 'У вас 8 скрытых карт', 'Профессия, здоровье, хобби, багаж и другие. В свой ход раскрывайте карты (в 1-м раунде первой — профессию) и убедите всех, что без вас не выжить. Ещё есть 2 спецусловия — козыри на один раз.'],
   ['🗳️', 'Обсуждение и голосование', 'После речей — общее обсуждение и голосование: кого не берём. Сколько изгоняем в раунде, видно в строке сверху. Карточка «что делать сейчас» всегда подскажет следующий шаг.'],
   ['📱', 'Как собрать игру', 'Один создаёт комнату, остальные входят по коду, ссылке или QR-коду. Игра хранится на телефоне ведущего — ему нельзя сворачивать её до конца партии.'],
 ];

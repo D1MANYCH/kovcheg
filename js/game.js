@@ -12,8 +12,15 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 export const MIN_PLAYERS = 2; // для теста; рекомендуется 4+
 export const MAX_PLAYERS = 16;
-export const TOTAL_ROUNDS = 4;
-export const REVEALS_PER_ROUND = 2;
+// правила: board — как в настолке (5 раундов, 1-й раунд профессия + любая, дальше по 1 карте); quick — 4 раунда по 2 карты
+export const RULES = {
+  board: { name: 'Как в настолке', desc: '5 раундов. В 1-м — профессия и ещё одна карта, дальше по 1 за ход. 2 карты остаются тайной до финала.', rounds: 5 },
+  quick: { name: 'Быстрая', desc: '4 раунда по 2 карты за ход. К финалу открыты все карты.', rounds: 4 },
+};
+export const rulesOf = st => RULES[st.settings?.rules] ? st.settings.rules : st.totalRounds === 4 ? 'quick' : 'board'; // партии до версии 18 — быстрые
+export const roundsOf = st => RULES[rulesOf(st)].rounds;
+export const perTurn = st => rulesOf(st) === 'quick' || st.round <= 1 ? 2 : 1;
+export const TOTAL_ROUNDS = RULES.board.rounds;
 
 // ---------- генерация карт ----------
 const pack = st => st.settings.pack || 'classic';
@@ -115,7 +122,7 @@ function dealPlayer(st, p) {
 export function createState(code, hostId, hostName, hostPlays = true) {
   const st = {
     v: 1, code, phase: 'lobby', hostId, hostPlays,
-    settings: { speechSec: 60, discussSec: 120, timerOn: true, revealOnExile: true, pack: 'classic' },
+    settings: { speechSec: 60, discussSec: 120, timerOn: true, rules: 'board', revealOnExile: true, pack: 'classic' },
     players: [], log: [], decks: {},
     round: 0, totalRounds: TOTAL_ROUNDS, schedule: [], kicked: 0,
     stage: null, order: [], speaker: 0, turnReveals: 0, timerEnd: null,
@@ -141,11 +148,13 @@ export const capacity = st => Math.max(1, Math.floor(st.startCount / 2) + st.cap
 const log = (st, text) => { st.log.push({ t: Date.now(), text }); if (st.log.length > 300) st.log.shift(); };
 const nm = (st, id) => P(st, id)?.name ?? '?';
 
+// изгнания по таблице настольных правил: в 1-м раунде голосования нет, остальные заполняются с последнего раунда
 export function makeSchedule(n, rounds = TOTAL_ROUNDS) {
   const s = new Array(rounds).fill(0);
   let k = n - Math.max(1, Math.floor(n / 2));
+  const first = rounds > 1 ? 1 : 0;
   let i = rounds - 1;
-  while (k > 0) { s[i]++; k--; i--; if (i < 0) i = rounds - 1; }
+  while (k > 0) { s[i]++; k--; i--; if (i < first) i = rounds - 1; }
   return s;
 }
 
@@ -162,7 +171,7 @@ function startGame(st) {
   st.bunker = {
     area: 30 + rnd(15) * 10,
     months: 6 + rnd(31),
-    features: Array.from({ length: TOTAL_ROUNDS }, () => draw(st, 'features')),
+    features: Array.from({ length: roundsOf(st) }, () => draw(st, 'features')),
     open: 0,
   };
   st.threat = pick(THREATS.filter(t => famOk(st)(t.text)));
@@ -171,7 +180,8 @@ function startGame(st) {
     if (!st.hostPlays && p.id === st.hostId) { p.alive = false; p.cards = {}; p.specials = []; continue; }
     dealPlayer(st, p);
   }
-  st.schedule = makeSchedule(ps.length);
+  st.totalRounds = roundsOf(st);
+  st.schedule = makeSchedule(ps.length, st.totalRounds);
   st.round = 0;
   if (pack(st) !== 'classic') log(st, `Набор карт: ${PACKS[pack(st)].name}.`);
   log(st, `Катастрофа: ${st.catastrophe.title}. Мест в бункере: ${capacity(st)} из ${ps.length}.`);
@@ -220,7 +230,7 @@ function afterSpeeches(st) {
 // сколько карт игрок должен раскрыть за ход: 2 или сколько осталось скрытых
 export function turnQuota(st, p) {
   const hidden = Object.keys(p.revealed).filter(k => !p.revealed[k]).length;
-  return Math.min(REVEALS_PER_ROUND, (st.turnReveals || 0) + hidden);
+  return Math.min(perTurn(st), (st.turnReveals || 0) + hidden);
 }
 
 // время речи вышло: недостающие карты раскрываются случайно, ход переходит дальше
@@ -500,7 +510,7 @@ export function handle(st, pid, a) {
       if (me.revealed[a.cat]) return;
       if (!(st.stage === 'reveal' && st.order[st.speaker] === pid)) throw err('Карты раскрываются в свой ход');
       if (st.round === 1 && a.cat !== 'prof' && !me.revealed.prof) throw err('В первом раунде сначала раскрывается профессия');
-      if ((st.turnReveals || 0) >= REVEALS_PER_ROUND) throw err(`За ход раскрывается ${REVEALS_PER_ROUND} карты`);
+      if ((st.turnReveals || 0) >= perTurn(st)) throw err(perTurn(st) === 1 ? 'За ход раскрывается 1 карта' : `За ход раскрывается ${perTurn(st)} карты`);
       me.revealed[a.cat] = true;
       st.turnReveals = (st.turnReveals || 0) + 1;
       log(st, `${me.name} раскрывает «${CAT_NAME[a.cat]}»: ${me.cards[a.cat]}`);
@@ -539,6 +549,7 @@ export function handle(st, pid, a) {
       }
       if (a.settings && a.settings.revealOnExile != null) st.settings.revealOnExile = !!a.settings.revealOnExile;
       if (a.settings && a.settings.pack in PACKS && st.phase !== 'game') st.settings.pack = a.settings.pack;
+      if (a.settings && a.settings.rules in RULES && st.phase !== 'game') st.settings.rules = a.settings.rules;
       if (a.hostPlays != null && st.phase === 'lobby') st.hostPlays = !!a.hostPlays;
       return;
     case 'kick': needHost();
@@ -731,7 +742,7 @@ export function viewFor(st, pid, online = {}) {
     me: pid, now: Date.now(), code: st.code, phase: st.phase, hostId: st.hostId, hostPlays: st.hostPlays,
     settings: st.settings, players: ps, log: st.log.slice(-120),
     round: st.round, totalRounds: st.totalRounds, schedule: st.schedule || null, kicksLeft: st.phase === 'game' ? kicksLeft(st) : 0,
-    stage: st.stage, order: st.order, speaker: st.speaker, turnReveals: st.turnReveals || 0, revealsPerRound: REVEALS_PER_ROUND, timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
+    stage: st.stage, order: st.order, speaker: st.speaker, turnReveals: st.turnReveals || 0, revealsPerRound: perTurn(st), timerEnd: st.timerEnd, paused: !!st.paused, pausedLeft: st.pausedLeft ?? null,
     capacity: st.phase === 'lobby' ? null : capacity(st), aliveCount: alive(st).length,
     vote: st.vote ? {
       candidates: st.vote.candidates, isRevote: st.vote.isRevote,
