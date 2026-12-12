@@ -115,7 +115,7 @@ function dealPlayer(st, p) {
 export function createState(code, hostId, hostName, hostPlays = true) {
   const st = {
     v: 1, code, phase: 'lobby', hostId, hostPlays,
-    settings: { speechSec: 60, discussSec: 120, revealOnExile: true, pack: 'classic' },
+    settings: { speechSec: 60, discussSec: 120, timerOn: true, revealOnExile: true, pack: 'classic' },
     players: [], log: [], decks: {},
     round: 0, totalRounds: TOTAL_ROUNDS, schedule: [], kicked: 0,
     stage: null, order: [], speaker: 0, turnReveals: 0, timerEnd: null,
@@ -194,7 +194,8 @@ function nextRound(st) {
   log(st, `— Раунд ${st.round}. Открыта карта бункера: ${st.bunker.features[st.bunker.open - 1]}`);
 }
 
-function setTimer(st, sec) { st.timerEnd = sec ? Date.now() + sec * 1000 : null; }
+// timerOn выключен — этапы идут без отсчёта; force — ручной таймер ведущего
+function setTimer(st, sec, force) { st.timerEnd = sec && (force || st.settings.timerOn !== false) ? Date.now() + sec * 1000 : null; }
 
 // ведущий свернул игру: замораживаем таймер, игроки видят паузу
 export function pause(st) {
@@ -531,6 +532,11 @@ export function handle(st, pid, a) {
     case 'start': needHost(); if (st.phase === 'game') throw err('Уже идёт'); startGame(st); return;
     case 'settings': needHost();
       if (a.settings) for (const k of ['speechSec', 'discussSec']) if (a.settings[k] != null) st.settings[k] = Math.max(0, Math.min(600, +a.settings[k] || 0));
+      if (a.settings && a.settings.timerOn != null) {
+        st.settings.timerOn = !!a.settings.timerOn;
+        if (!st.settings.timerOn) st.timerEnd = null;
+        else if (st.phase === 'game' && !st.paused) setTimer(st, st.stage === 'discuss' ? st.settings.discussSec : (st.stage === 'reveal' || st.stage === 'justify') ? st.settings.speechSec : 0);
+      }
       if (a.settings && a.settings.revealOnExile != null) st.settings.revealOnExile = !!a.settings.revealOnExile;
       if (a.settings && a.settings.pack in PACKS && st.phase !== 'game') st.settings.pack = a.settings.pack;
       if (a.hostPlays != null && st.phase === 'lobby') st.hostPlays = !!a.hostPlays;
@@ -555,7 +561,7 @@ export function handle(st, pid, a) {
       timeUp(st); return;
     case 'toDiscuss': needHost(); inGame(); afterSpeeches(st); return;
     case 'nextRound': needHost(); inGame(); proceedRound(st); return;
-    case 'timer': needHost(); setTimer(st, +a.sec || 0); return;
+    case 'timer': needHost(); setTimer(st, +a.sec || 0, true); return;
     case 'exile': needHost(); inGame(); { const t = P(st, a.target); if (!t || !t.alive) throw err('Нет такого живого игрока'); exileManual(st, t); } return;
     case 'revive': needHost(); inGame(); { const t = P(st, a.target); if (!t || t.alive) throw err('Игрок жив'); t.alive = true; log(st, `Ведущий вернул в игру: ${t.name}`); } return;
     case 'reroll': needHost(); { const t = P(st, a.target); if (!t || !(a.cat in t.cards)) throw err('Нет карты'); t.cards[a.cat] = drawCard(st, t, a.cat); log(st, `Ведущий заменил карту «${CAT_NAME[a.cat]}» игрока ${t.name}${t.revealed[a.cat] ? `: ${t.cards[a.cat]}` : ''}`); } return;
