@@ -1,5 +1,5 @@
 import {
-  CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
+  CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, NONLETHAL, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, EVENTS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
   BUNKER_ORIGINS, BUNKER_FINDS, BUNKER_FINDS_HARD, EPISODES, EPILOGUES,
@@ -65,7 +65,8 @@ function genHealth(st) {
   const p = pack(st);
   const list = HEALTH.filter(([n]) => famOk(st)(n) && !(p === 'hardcore' && HARD_HEALTH_EXCLUDE.has(n)));
   const [name, sev] = pick(list);
-  return sev ? `${name} (${pick(p === 'family' ? SEVERITY.slice(0, 2) : p === 'hardcore' ? SEVERITY.slice(1) : SEVERITY)})` : name;
+  const top = NONLETHAL.has(name) ? 3 : 4;
+  return sev ? `${name} (${pick(p === 'family' ? SEVERITY.slice(0, 2) : SEVERITY.slice(p === 'hardcore' ? 1 : 0, top))})` : name;
 }
 
 const DECK_SRC = { prof: PROFESSIONS, hobby: HOBBIES, phobia: PHOBIAS, trait: TRAITS, fact: FACTS, baggage: BAGGAGE, features: BUNKER_FEATURES };
@@ -649,7 +650,7 @@ export function survivalReport(st) {
   // 1. медик и здоровье
   const medics = ppl.filter(p => ['prof', 'hobby'].some(c => (cardInfo(c, p.cards[c])?.tags.med || 0) >= 1));
   const hasMed = medics.length > 0;
-  const dead = hasMed ? [] : ppl.filter(p => /критическое состояние\)$/.test(p.cards.health || ''));
+  const dead = hasMed ? [] : ppl.filter(p => /критическое состояние\)$/.test(p.cards.health || '') && !NONLETHAL.has(base(p.cards.health)));
   if (hasMed) add(true, `Медик есть: ${medics.map(p => p.name).join(', ')}`);
   for (const p of dead) {
     add(false, `${p.name} умирает без врача (${p.cards.health})`); score -= 1;
