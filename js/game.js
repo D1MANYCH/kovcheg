@@ -2,8 +2,8 @@ import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, NONLETHAL, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, EVENTS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
-  BUNKER_ORIGINS, BUNKER_FINDS, BUNKER_FINDS_HARD, EPISODES, EPILOGUES,
-} from './data.js?v=19';
+  BUNKER_ORIGINS, BUNKER_FINDS, BUNKER_FINDS_HARD, EPISODES, EPILOGUES, FEATURE_W,
+} from './data.js?v=20';
 import { cardInfo } from './info.js?v=17';
 
 const rnd = n => Math.floor(Math.random() * n);
@@ -320,7 +320,7 @@ function exile(st, id) {
   if (st.settings.revealOnExile) for (const k in p.revealed) p.revealed[k] = true;
   st.kicked++;
   st.vote = null;
-  log(st, `Изгнан: ${p.name}`);
+  log(st, `Из бункера изгоняют: ${p.name}`);
   onExiled(st, p);
   afterExile(st);
 }
@@ -377,14 +377,14 @@ function finish(st) {
   st.events = rollEvents(st);
   st.report = survivalReport(st);
   st.eventsShown = 0;
-  if (!st.report.events?.length) log(st, `Итог: ${st.report.title}`);
 }
 
-// ведущий раскрывает финальные события по одному; итог — после последнего
+// ведущий раскрывает летопись по карточке; итог — отдельным шагом после последней
 function nextEvent(st) {
   const ev = st.report?.events || [];
-  if (st.phase !== 'final' || st.eventsShown >= ev.length) return;
-  const e = ev[st.eventsShown++];
+  if (st.phase !== 'final' || st.eventsShown > ev.length) return;
+  if (st.eventsShown++ === ev.length) return log(st, `Итог: ${st.report.title}`);
+  const e = ev[st.eventsShown - 1];
   log(st, `${e.when}. ${e.title}${e.result ? `: ${e.result}` : ''}`);
   if (st.eventsShown === ev.length) log(st, `Итог: ${st.report.title}`);
 }
@@ -397,8 +397,11 @@ const rollLevel = st => {
 };
 function rollEvents(st) {
   const cat = st.catastrophe?.title, preg = alive(st).some(p => /беременна/.test(p.cards?.bio || ''));
-  const ow = BUNKER_ORIGINS.find(o => o.id === st.bunker?.origin?.id)?.w || {};
-  const w = e => e.only || (e.nofam && pack(st) === 'family') || (e.cond === 'pregnant' && !preg) ? 0 : (e.w?.[cat] ?? e.base ?? 1) * (ow[e.id] ?? 1);
+  const ow = BUNKER_ORIGINS.find(o => o.id === st.bunker?.origin?.id)?.w || {}, feats = st.bunker?.features || [];
+  const fw = id => feats.reduce((k, f) => k * (FEATURE_W[f]?.[id] ?? 1), 1);
+  const w = e => e.only || (e.nofam && pack(st) === 'family') || (e.cond === 'pregnant' && !preg) ? 0
+    : e.feat ? (e.feat.some(f => feats.includes(f)) ? e.featW ?? 3 : 0)
+    : (e.w?.[cat] ?? e.base ?? 1) * (ow[e.id] ?? 1) * fw(e.id);
   const pool = EVENTS.filter(e => w(e) > 0);
   const out = (st.extraEvents || []).map(x => ({ ...x, level: rollLevel(st) }));
   for (let n = pick(EVENT_COUNT); n > 0 && pool.length; n--) {
@@ -598,7 +601,7 @@ export function handle(st, pid, a) {
     case 'finish': needHost(); inGame(); finish(st); return;
     case 'lobby': needHost(); backToLobby(st); return;
     case 'nextEvent': needHost(); nextEvent(st); return;
-    case 'allEvents': needHost(); while (st.phase === 'final' && st.eventsShown < (st.report?.events?.length || 0)) nextEvent(st); return;
+    case 'allEvents': needHost(); while (st.phase === 'final' && st.eventsShown <= (st.report?.events?.length || 0)) nextEvent(st); return;
     default: throw err('Неизвестное действие');
   }
 }
@@ -731,7 +734,9 @@ export function survivalReport(st) {
     const result = e[res].replace('{name}', victim?.name || '');
     const heroes = res === 'fail' ? [] : pool.filter(p => p !== victim).map(p => hero(p, ks, e.counter)).filter(Boolean).sort((a, b) => b.sc - a.sc).slice(0, 2).map(h => h.text);
     score += { ok: 1, hurt: -1, fail: -3 }[res];
-    chron.push({ m, kind: 'event', title: e.title, text: e.text.replace('{exile}', exile || 'Изгнанник'), force, res, result, heroes, items: used.filter(c => inBunker.has(c)), victim: victim?.name || null });
+    const cause = feats.filter(f => e.feat?.includes(f) || (FEATURE_W[f]?.[e.id] ?? 1) > 1);
+    if ((origin?.w?.[e.id] ?? 1) > 1) cause.push(origin.title);
+    chron.push({ m, kind: 'event', title: e.title, text: e.text.replace('{exile}', exile || 'изгнанник'), force, res, result, heroes, items: used.filter(c => inBunker.has(c)), cause, victim: victim?.name || null });
     reasons.push({ ok: res === 'ok' ? true : res === 'hurt' ? null : false, ev: true, text: `${e.title} (${force}): ${result}${used.length ? ' Помогло: ' + used.join(', ') + '.' : ''}` });
   }
   const rest = live.filter(p => !lost.has(p.id));
@@ -739,7 +744,7 @@ export function survivalReport(st) {
   // 3в. нейтральные эпизоды — на счёт не влияют
   const cat = st.catastrophe?.title;
   const cardOf = (p, list) => PERSON_CATS.map(c => p.cards[c]).find(t => t && (list.includes(t) || list.includes(base(t))));
-  let cand = EPISODES.filter(x => !(x.nofam && pk === 'family') && !(x.hard && pk !== 'hardcore') && (!x.cat || x.cat === cat) && !(x.m >= M * 0.95))
+  let cand = EPISODES.filter(x => !(x.nofam && pk === 'family') && !(x.hard && pk !== 'hardcore') && (!x.cat || x.cat === cat) && !(x.m >= M * 0.95) && !evs.some(v => v.id === x.noEv))
     .map(x => ({ x, who: x.who ? live.filter(p => cardOf(p, x.who)) : [], feat: !!x.feat?.some(f => feats.includes(f)) }))
     .filter(c => !(c.x.who || c.x.feat) || c.who.length || c.feat);
   const weight = c => c.x.cat ? 4 : c.x.who || c.x.feat ? 3 : 1;
@@ -783,7 +788,7 @@ export function takeOver(st, pid) {
   st.hostId = pid;
   st.epoch = (st.epoch || 0) + 1;
   resume(st);
-  log(st, `Ведущим стал ${nu.name}`);
+  log(st, `Новый ведущий: ${nu.name}`);
 }
 
 // добровольный уход: багаж остаётся в бункере, в счёт изгнаний раунда не идёт
@@ -814,9 +819,9 @@ function exileManual(st, t) {
 // пока события не раскрыты, вердикт скрыт
 function reportView(st) {
   const rp = st.report; if (!rp) return null;
-  const ev = rp.events || [], shown = Math.min(st.eventsShown ?? ev.length, ev.length);
+  const ev = rp.events || [], shown = st.eventsShown ?? ev.length + 1;
   const events = ev.slice(0, shown);
-  return shown < ev.length ? { pending: true, events, total: ev.length } : { ...rp, events, total: ev.length };
+  return shown <= ev.length ? { pending: true, events, total: ev.length } : { ...rp, events, total: ev.length };
 }
 
 export function viewFor(st, pid, online = {}) {

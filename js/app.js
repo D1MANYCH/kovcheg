@@ -1,6 +1,6 @@
-import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=19';
+import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=20';
 import { cardInfo } from './info.js?v=17';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, RULES, rulesOf, roundsOf } from './game.js?v=19';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, RULES, rulesOf, roundsOf } from './game.js?v=20';
 import { HostNet, ClientNet, cryptoOk } from './net.js?v=17';
 
 const $ = s => document.querySelector(s);
@@ -8,7 +8,7 @@ const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div cl
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '19';
+const VERSION = '20';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -499,24 +499,29 @@ function stageLine() {
 }
 
 // ---------- финал ----------
+const EV_ICO = { ok: '✅', hurt: '⚠️', fail: '❌', neutral: '📖' };
+const VERDICT_SUB = { revived: 'и возродили человечество', norod: 'но род прервётся', losses: 'но дорогой ценой', dead: 'убежище не стало спасением' };
+const survivedOf = rp => rp.survived ?? rp.outcome !== 'dead';
+const nextLabel = rp => rp.events.length >= rp.total ? 'Чем всё закончилось…' : rp.events.length ? 'Что было дальше…' : 'Открыть летопись';
+const evMeta = e => `${e.heroes?.length ? `<p class="small">🏅 Отличились: ${esc(e.heroes.join(', '))}</p>` : ''}${e.items?.length ? `<p class="small muted">Помогло: ${esc(e.items.join(', '))}</p>` : ''}${e.cause?.length ? `<p class="small muted">Причина: ${esc(e.cause.join(', '))}</p>` : ''}`;
+const verdictHead = rp => { const ok = survivedOf(rp); return `<div class="verdict ${ok ? 'ok' : 'bad'}"><span class="vbig">${ok ? '✅ ВЫЖИЛИ' : '💀 НЕ ВЫЖИЛИ'}</span>${esc(VERDICT_SUB[rp.outcome] || rp.title)}`; };
+const whoOut = rp => rp.survivors ? `<p class="small">${rp.survivors.length ? `🚪 Вышли на поверхность: <b>${esc(rp.survivors.join(', '))}</b>` : '🚪 На поверхность не вышел никто'}${rp.lost?.length ? `<br>🕯 Погибли в убежище: ${esc(rp.lost.join(', '))}` : ''}</p>` : '';
+
 function finalPanel() {
   const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), rp = v.report;
   const card = p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
     <div class="cs">${esc(p.cards.prof || '')}${hint('prof', p.cards.prof)}</div>
     <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on c-${c.key}"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}${hint(c.key, p.cards[c.key])}</span></li>`).join('')}</ul></div></li>`;
-  const ico = { true: '✅', false: '❌', null: '⚠️' }, evIco = { ok: '✅', hurt: '⚠️', fail: '❌' };
+  const ico = { true: '✅', false: '❌', null: '⚠️' };
   const evCard = e => `<div class="card ev ${e.res || ''}">${e.when ? `<div class="ev-w">${esc(e.when)}</div>` : ''}<div class="ev-h"><b>${esc(e.title)}</b>${e.force ? `<span class="muted small">${esc(e.force)}</span>` : ''}</div>
-      <p class="${e.res === 'neutral' ? '' : 'small'}">${esc(e.text)}</p>${e.result ? `<p class="ev-r">${evIco[e.res] || ''} ${esc(e.result)}</p>` : ''}
-      ${e.heroes?.length ? `<p class="small">🏅 Отличились: ${esc(e.heroes.join(', '))}</p>` : ''}${e.items?.length ? `<p class="small muted">Помогло: ${esc(e.items.join(', '))}</p>` : ''}</div>`;
-  const events = rp?.total ? `<div class="cap">Летопись убежища</div>${rp.events.map(evCard).join('')}
-    ${rp.pending ? (h ? `<button class="btn" data-act="nextEvent">${rp.events.length ? 'Что было дальше…' : 'Открыть летопись'}</button><button class="btn ghost" data-act="allEvents">Показать всё сразу</button>`
+      <p class="${e.res === 'neutral' ? '' : 'small'}">${esc(e.text)}</p>${e.result ? `<p class="ev-r">${EV_ICO[e.res] || ''} ${esc(e.result)}</p>` : ''}${evMeta(e)}</div>`;
+  const events = rp?.total != null ? `<div class="cap">Летопись убежища</div><button class="btn ghost" data-act="narrOn">🎙 Режим рассказчика${h ? '' : ' (крупно)'}</button>${rp.events.map(evCard).join('')}
+    ${rp.pending ? (h ? `<button class="btn" data-act="nextEvent">${nextLabel(rp)}</button><button class="btn ghost" data-act="allEvents">Показать всё сразу</button>`
       : `<p class="small muted center">Ведущий открывает летопись: ${rp.events.length} из ${rp.total}</p>`) : ''}` : '';
-  const survived = rp && (rp.survived ?? rp.outcome !== 'dead');
-  const SUB = { revived: 'и возродили человечество', norod: 'но род прервётся', losses: 'но дорогой ценой', dead: 'убежище не стало спасением' };
-  const report = rp && !rp.pending ? `<div class="card hl verdict-card ${survived ? 'ok' : 'bad'}"><div class="verdict ${survived ? 'ok' : 'bad'}"><span class="vbig">${survived ? '✅ ВЫЖИЛИ' : '💀 НЕ ВЫЖИЛИ'}</span>${esc(SUB[rp.outcome] || rp.title)}
+  const report = rp && !rp.pending ? `<div class="card hl verdict-card ${survivedOf(rp) ? 'ok' : 'bad'}">${verdictHead(rp)}
         <small>расчёт по картам выживших и бункера${rp.years ? ` · ${esc(v.catastrophe?.stay || '')} под землёй` : ''}</small></div>
-      ${rp.epilogue ? `<p class="epi">${esc(rp.epilogue)}</p>` : ''}
-      ${rp.survivors ? `<p class="small">${rp.survivors.length ? `🚪 Вышли на поверхность: <b>${esc(rp.survivors.join(', '))}</b>` : '🚪 На поверхность не вышел никто'}${rp.lost?.length ? `<br>🕯 Погибли в убежище: ${esc(rp.lost.join(', '))}` : ''}</p>` : ''}
+      ${rp.epilogue ? `<p class="epi">${esc(rp.epilogue)}</p>` : ''}${whoOut(rp)}
+      <button class="btn" data-act="share">📤 Поделиться итогом</button>
       <div class="cap">Почему так</div><ul class="reasons small">${rp.reasons.filter(r => !r.ev).map(r => `<li>${ico[r.ok]} ${esc(r.text)}</li>`).join('')}</ul></div>` : '';
   return `<div class="card final hero2"><div class="muted small">${esc(v.catastrophe?.title || '')}</div><h3>В убежище попали ${surv.length} из ${v.startCount || players().length}</h3>
       <p class="small muted">Все карты теперь открыты.</p></div>
@@ -526,6 +531,100 @@ function finalPanel() {
     ${out.length ? `<div class="cap">Не попали</div><div class="group small">${out.map(p => `<span class="outp">${ava(p.name, p.id, 'xs')}${esc(p.name)} <span class="muted">— ${esc(p.cards.prof || '')}</span></span>`).join('')}</div>` : ''}
     ${v.threat ? `<div class="cap">Испытание в убежище</div><div class="card"><p><b>${esc(v.threat.text)}</b></p></div>` : ''}
     ${h ? '<button class="btn" data-act="lobby">Новая партия</button>' : ''}`;
+}
+
+// ---------- режим рассказчика: одна карточка крупно, у ведущего — автопоказ ----------
+let narr = false, narrAuto = true, narrKey = '', narrAt = 0, narrDur = 0;
+const narrTime = text => Math.max(7000, Math.min(20000, 4000 + String(text || '').length * 55));
+function narratorScreen() {
+  const v = view, rp = v.report, h = isHost(), last = rp.events[rp.events.length - 1];
+  const key = `${rp.events.length}-${!!rp.pending}`;
+  const fresh = key !== narrKey;
+  if (fresh) { narrKey = key; narrAt = Date.now(); narrDur = narrTime(last ? last.text + (last.result || '') : v.bunker?.origin?.text); }
+  let body;
+  if (!rp.pending) body = `${verdictHead(rp)}</div>${rp.epilogue ? `<p class="epi">${esc(rp.epilogue)}</p>` : ''}${whoOut(rp)}`;
+  else if (!last) body = `<div class="narr-w">${esc(v.catastrophe?.title || '')}${v.catastrophe?.stay ? ` · ${esc(v.catastrophe.stay)}` : ''}</div>
+      <h2>${esc(v.bunker?.origin?.title || 'Убежище')}</h2><p>${esc(v.bunker?.origin?.text || '')}</p><p class="muted">Люк закрывается. Начинается летопись.</p>`;
+  else body = `<div class="narr-w">${esc(last.when || '')}</div><h2>${esc(last.title)}</h2>${last.force ? `<div class="muted">${esc(last.force)}</div>` : ''}
+      <p>${esc(last.text)}</p>${last.result ? `<p class="ev-r">${EV_ICO[last.res] || ''} ${esc(last.result)}</p>` : ''}${evMeta(last)}`;
+  const run = h && narrAuto && rp.pending, el = Date.now() - narrAt;
+  const bar = !h ? `<p class="small muted center">${rp.pending ? 'Ведущий читает летопись' : 'Конец летописи'}</p>`
+    : rp.pending ? `<div class="narr-prog"><i style="animation-duration:${narrDur}ms;animation-delay:-${Math.min(el, narrDur)}ms;animation-play-state:${run ? 'running' : 'paused'}"></i></div>
+      <div class="row2"><button class="btn ghost" data-act="narrAuto">${narrAuto ? '⏸ Пауза' : '▶ Автопоказ'}</button><button class="btn" data-act="nextEvent">${nextLabel(rp)}</button></div>`
+    : `<div class="row2"><button class="btn ghost" data-act="narrOff">Закрыть</button><button class="btn" data-act="share">📤 Поделиться</button></div>`;
+  return `<div class="narr ${rp.pending ? '' : survivedOf(rp) ? 'ok' : 'bad'}"><div class="narr-top"><span class="small muted">📖 Летопись · ${Math.min(rp.events.length, rp.total)} из ${rp.total}</span><button class="x" data-act="narrOff" aria-label="Закрыть">✕</button></div>
+    <div class="narr-body${fresh ? ' in' : ''}">${body}</div><div class="narr-bar">${bar}</div></div>`;
+}
+// автопоказ: следующая карточка, когда вышло время на чтение
+setInterval(() => {
+  if (!narr || !narrAuto || !view || view.phase !== 'final' || !view.report?.pending || !isHost() || !narrAt) return;
+  if (Date.now() - narrAt < narrDur) return;
+  narrAt = Date.now();
+  dispatch({ type: 'nextEvent' });
+}, 500);
+
+// ---------- поделиться итогом ----------
+function shareTextOf() {
+  const v = view, rp = v.report, c = v.catastrophe, o = v.bunker?.origin, surv = players().filter(p => p.alive).map(p => p.name);
+  return [
+    `☢️ Ковчег: ${c?.title || ''}${c?.stay ? ` (${c.stay} под землёй)` : ''}`,
+    o ? `🏚 Убежище: ${o.title}` : null,
+    `В убежище попали ${surv.length} из ${v.startCount || players().length}: ${surv.join(', ')}`,
+    '', '📜 Летопись',
+    ...rp.events.map(e => `${EV_ICO[e.res] || '•'} ${e.when ? e.when + '. ' : ''}${e.title}${e.force ? ` (${e.force})` : ''}: ${e.result || e.text}`),
+    '', `${survivedOf(rp) ? '✅ ВЫЖИЛИ' : '💀 НЕ ВЫЖИЛИ'} — ${VERDICT_SUB[rp.outcome] || rp.title}`,
+    rp.epilogue || null,
+    rp.survivors?.length ? `Вышли на поверхность: ${rp.survivors.join(', ')}` : null,
+    rp.lost?.length ? `Погибли в убежище: ${rp.lost.join(', ')}` : null,
+    '', `Сыграть: ${location.origin}${location.pathname}`,
+  ].filter(x => x != null).join('\n');
+}
+function shareText() {
+  const text = shareTextOf();
+  if (navigator.share) return navigator.share({ title: 'Ковчег — итог', text }).catch(() => { });
+  navigator.clipboard?.writeText(text).then(() => toast('Итог скопирован — вставьте в чат'), () => toast('Не удалось скопировать'));
+}
+// карточка-картинка 1080 px шириной, высота по содержимому
+async function shareImage() {
+  const v = view, rp = v.report, ok = survivedOf(rp), W = 1080, PAD = 80, MW = W - PAD * 2;
+  const C = { bg: '#18212b', text: '#e9eef3', muted: '#8794a3', acc: ok ? '#4cc46a' : '#ee5d61', ok: '#4cc46a', hurt: '#d9822b', fail: '#ee5d61', neutral: '#5aa3ec' };
+  const cv = document.createElement('canvas'), x = cv.getContext('2d');
+  const F = (size, w = 400, st = '') => `${st} ${w} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  const wrap = (text, font, mw) => {
+    x.font = font; const out = []; let line = '';
+    for (const w of String(text).split(' ')) { const t = line ? line + ' ' + w : w; if (x.measureText(t).width > mw && line) { out.push(line); line = w; } else line = t; }
+    if (line) out.push(line); return out;
+  };
+  const ops = []; let y = PAD;
+  const text = (t, size, { w = 400, st = '', color = C.text, gap = 0.35, indent = 0, dot = null } = {}) => {
+    const font = F(size, w, st), lines = wrap(t, font, MW - indent), lh = Math.round(size * 1.3);
+    lines.forEach((l, i) => ops.push({ l, font, color, x: PAD + indent, y: y + size + i * lh, dot: i === 0 ? dot : null, size }));
+    y += lines.length * lh + Math.round(size * gap);
+  };
+  text('КОВЧЕГ · ИТОГ ПАРТИИ', 30, { w: 700, color: C.muted });
+  text(v.catastrophe?.title || '', 56, { w: 800, gap: 0.2 });
+  if (v.bunker?.origin) text(v.bunker.origin.title, 34, { color: C.muted, gap: 0.8 });
+  text(ok ? 'ВЫЖИЛИ' : 'НЕ ВЫЖИЛИ', 110, { w: 900, color: C.acc, gap: 0.1 });
+  text(VERDICT_SUB[rp.outcome] || rp.title, 44, { w: 700, color: C.acc, gap: 0.8 });
+  if (rp.epilogue) text(rp.epilogue, 34, { st: 'italic', gap: 0.9 });
+  if (rp.survivors?.length) { text('Вышли на поверхность', 28, { w: 700, color: C.muted, gap: 0.15 }); text(rp.survivors.join(', '), 38, { w: 700, gap: 0.7 }); }
+  if (rp.lost?.length) { text('Погибли в убежище', 28, { w: 700, color: C.muted, gap: 0.15 }); text(rp.lost.join(', '), 34, { gap: 0.7 }); }
+  text('ЛЕТОПИСЬ', 28, { w: 700, color: C.muted, gap: 0.4 });
+  for (const e of rp.events) text(`${e.when ? e.when + ' · ' : ''}${e.title}`, 32, { indent: 34, dot: C[e.res] || C.neutral, gap: 0.3 });
+  y += 30; text(`${location.host}${location.pathname}`.replace(/\/$/, ''), 28, { color: C.muted, gap: 0 });
+  cv.width = W; cv.height = y + PAD;
+  x.fillStyle = C.bg; x.fillRect(0, 0, W, cv.height);
+  x.fillStyle = C.acc; x.fillRect(0, 0, W, 16);
+  for (const o of ops) {
+    if (o.dot) { x.fillStyle = o.dot; x.beginPath(); x.arc(PAD + 11, o.y - o.size * 0.35, 11, 0, Math.PI * 2); x.fill(); }
+    x.font = o.font; x.fillStyle = o.color; x.fillText(o.l, o.x, o.y);
+  }
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  const file = new File([blob], 'kovcheg-itog.png', { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file], title: 'Ковчег — итог' }).catch(() => { });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('Картинка сохранена');
 }
 
 const kicksIn = r => view.schedule ? view.schedule[r - 1] || 0 : null;
@@ -617,6 +716,7 @@ function actionPanel() {
 
 function gameScreen() {
   const v = view;
+  if (v.phase !== 'final') narr = false;
   const tabs = [['me', 'Я'], ['players', 'Игроки'], ['bunker', 'Убежище'], ['log', 'Журнал']];
   if (isHost()) tabs.push(['host', 'Ведущий']);
   if (me().spectator && tab === 'me') tab = 'players';
@@ -630,7 +730,7 @@ function gameScreen() {
       <div class="pfoot">${roundPlan()}<div class="nums"><span><b>${v.aliveCount}</b>в игре</span><span><b>${v.capacity}</b>мест</span>
       ${v.phase === 'game' ? `<span class="${v.kicksLeft > 0 ? 'hot' : ''}"><b>${Math.max(0, v.kicksLeft)}</b>изгнать</span>` : ''}</div></div>
     </div></div>
-    <main class="${tab === 'log' ? 'chat' : ''}">${actionPanel()}${body}</main>
+    <main class="${tab === 'log' ? 'chat' : ''}">${actionPanel()}${body}</main>${narr && v.phase === 'final' && v.report ? narratorScreen() : ''}
     <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge">${unread > 9 ? '9+' : unread}</i>` : ''}</button>`).join('')}</nav>`;
 }
 
@@ -793,6 +893,11 @@ document.addEventListener('click', e => {
         <ul class="chats pick">${list.map(p => `<li data-v="${p.id}">${ava(p.name, p.id, 'sm')}<div class="ci"><b>${esc(p.name)}</b></div></li>`).join('')}</ul>`, handoff);
     }
     case 'react': return dispatch({ type: 'chat', text: b.dataset.v });
+    case 'narrOn': narr = true; narrAuto = true; narrKey = ''; return render();
+    case 'narrOff': narr = false; return render();
+    case 'narrAuto': narrAuto = !narrAuto; narrAt = Date.now(); return render();
+    case 'share': return modal('<p><b>Поделиться итогом</b><br><span class="small muted">Летопись и вердикт — для чата компании</span></p><button class="btn" data-v="text">Текстом</button><button class="btn ghost" data-v="image">Картинкой</button>',
+      x => x === 'image' ? shareImage().catch(() => toast('Не удалось сделать картинку')) : shareText());
     case 'theme': nextTheme(); return render();
     case 'pack': return dispatch({ type: 'settings', settings: { pack: b.dataset.v } });
     case 'rules': return dispatch({ type: 'settings', settings: { rules: b.dataset.v } });

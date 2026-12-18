@@ -175,6 +175,15 @@ details summary{cursor:pointer;margin:2px 0;color:var(--acc);font-weight:600}
 .ev.neutral{border-left-color:var(--acc)}.ev-w{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:2px}
 .verdict .vbig{display:block;font-size:28px;letter-spacing:.03em;margin-bottom:2px}.card.verdict-card.bad{box-shadow:inset 0 0 0 2px var(--bad)}.card.verdict-card.ok{box-shadow:inset 0 0 0 2px var(--ok)}
 .epi{font-style:italic;line-height:1.45}.legend{margin-top:0}
+.narr{position:fixed;inset:0;z-index:9;background:var(--bg);display:flex;flex-direction:column;padding:calc(12px + env(safe-area-inset-top)) 20px calc(16px + env(safe-area-inset-bottom))}
+.narr-top{display:flex;align-items:center;max-width:640px;width:100%;margin:0 auto}
+.narr-body{flex:1;overflow:auto;display:flex;flex-direction:column;justify-content:center;max-width:640px;width:100%;margin:0 auto;font-size:20px;line-height:1.5}.narr-body.in{animation:narrIn .5s ease}
+.narr-body h2{font-size:30px;margin:4px 0 8px;line-height:1.2}.narr-body p{margin:12px 0 0}.narr-body .small{font-size:15px}
+.narr-w{font-size:14px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--acc)}
+.narr .verdict .vbig{font-size:40px}.narr.ok{box-shadow:inset 0 0 0 4px var(--ok)}.narr.bad{box-shadow:inset 0 0 0 4px var(--bad)}
+.narr-bar{max-width:640px;width:100%;margin:0 auto}.row2{display:flex;gap:10px}.row2 .btn{margin:8px 0 0}
+.narr-prog{height:4px;border-radius:2px;background:var(--line);overflow:hidden}.narr-prog i{display:block;height:100%;width:0;background:var(--acc);animation-name:narrBar;animation-timing-function:linear;animation-fill-mode:forwards}
+@keyframes narrBar{to{width:100%}}@keyframes narrIn{from{opacity:0;transform:translateY(12px)}}
 .reasons{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:6px;line-height:1.35}
 .meter{height:6px;border-radius:3px;background:var(--seg);overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:var(--acc)}
 /* обучение */
