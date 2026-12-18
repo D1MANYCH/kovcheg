@@ -333,8 +333,10 @@ nav.tabs .badge.dot{min-width:0;width:11px;height:11px;padding:0;top:5px;left:ca
 .grab{display:block;width:40px;height:5px;border-radius:3px;background:var(--seg);margin:0 auto 10px}
 .sheet .group{box-shadow:inset 0 0 0 1px var(--line)}
 .sheet form input{margin:0 0 4px}
-#toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translate(-50%,14px) scale(.95);background:#10151be6;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;padding:10px 18px;border-radius:22px;font-weight:500;opacity:0;transition:opacity .25s,transform .4s var(--ease);pointer-events:none;z-index:20;max-width:90%;text-align:center;box-shadow:var(--sh2)}
-#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast{position:fixed;left:0;right:0;bottom:calc(92px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 5vw;pointer-events:none;z-index:20}
+#toast .tst{background:#10151be6;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;padding:10px 18px;border-radius:22px;font-weight:500;opacity:0;transform:translateY(14px) scale(.95);transition:opacity .25s,transform .4s var(--ease);max-width:min(100%,520px);text-align:center;box-shadow:var(--sh2)}
+#toast .tst.hi{background:var(--btn);color:var(--onacc)}
+#toast .tst.show{opacity:1;transform:none}
 
 /* ---------- диагностика ---------- */
 .srv{list-style:none;padding:0;margin:0}
