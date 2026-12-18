@@ -21,6 +21,8 @@ const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div cl
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const wide = matchMedia('(min-width: 1200px)'); // ПК: журнал всегда справа
 wide.addEventListener('change', () => { if (view) render(); });
+const phone = matchMedia('(max-width: 767px)'); // телефон: один экран, журнал и убежище — в шторках
+phone.addEventListener('change', () => { if (view) render(); });
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
 const FX = {
   up: [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
@@ -82,7 +84,7 @@ function patch(o, nw, run) {
 }
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '22';
+const VERSION = '23';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -318,7 +320,7 @@ function signal(k) { const s = SIG[k]; beep(s.notes); if (soundOn) navigator.vib
 const myTurnIn = x => (x.stage === 'reveal' || x.stage === 'justify') && x.order[x.speaker] === x.me;
 function notify(prev, v) {
   // начало партии и финал — на главную вкладку
-  if (prev && v && prev.phase !== v.phase && v.phase !== 'lobby') { tab = v.players.find(p => p.id === v.me)?.spectator ? 'players' : 'me'; window.scrollTo(0, 0); }
+  if (prev && v && prev.phase !== v.phase && v.phase !== 'lobby') { tab = v.players.find(p => p.id === v.me)?.spectator ? 'players' : 'me'; drawer = null; window.scrollTo(0, 0); }
   if (!prev || !v || v.phase !== 'game') return;
   const before = prev.phase === 'game' && myTurnIn(prev) && prev.speaker === v.speaker && prev.round === v.round && prev.stage === v.stage;
   if (myTurnIn(v) && !before) { signal('turn'); toast(SIG.turn.text); }
@@ -434,6 +436,13 @@ const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 let logJump = false, started = Date.now();
 const REACTS = ['👍', '👎', '😂', '😮', '🤔', '😡', '❤️'];
 let chatDraft = '', chatSeen = 0;
+let drawer = null, myOpen = true; // шторка на телефоне: 'log' | 'bunker'
+function openDrawer(k) {
+  if (!drawer) history.pushState({ dr: 1 }, '');
+  drawer = k; logJump = k === 'log'; render();
+}
+function closeDrawer() { if (history.state?.dr) history.back(); else { drawer = null; render(); } }
+window.addEventListener('popstate', () => { if (drawer) { drawer = null; render(); } });
 const openPl = new Set();
 const RKEY = 'kovcheg-rescue';
 let rescue = null, deputy = null, lostAt = 0;
@@ -444,7 +453,7 @@ function render() {
   root.dataset.stage = !view || !net ? '' : view.phase === 'final' ? 'final' : view.phase === 'game' ? view.stage || '' : 'lobby';
   const doc = document.scrollingElement || document.documentElement;
   const atBottom = doc.scrollHeight - doc.scrollTop - innerHeight < 80;
-  const sf = $('.side .feed'), sideBottom = sf && sf.scrollHeight - sf.scrollTop - sf.clientHeight < 80;
+  const sf = $('.side .feed, .drawer .feed'), sideBottom = sf && sf.scrollHeight - sf.scrollTop - sf.clientHeight < 80;
   morph(root, !net ? homeScreen()
     : !view ? header() + waitScreen()
     : header() + testBar() + alertBar() + (view.phase === 'lobby' ? lobbyScreen() : gameScreen()));
@@ -452,7 +461,7 @@ function render() {
     window.scrollTo({ top: doc.scrollHeight, behavior: logJump || calm.matches ? 'auto' : 'smooth' });
     logJump = false;
   }
-  const nf = $('.side .feed');
+  const nf = $('.side .feed, .drawer .feed');
   if (nf && (!sf || sideBottom || logJump)) { nf.scrollTo({ top: nf.scrollHeight, behavior: sf && !logJump && !calm.matches ? 'smooth' : 'auto' }); logJump = false; }
 }
 setInterval(() => { if (net && (!view || status === 'hostlost')) render(); }, 2000); // диагностика, пока ждём ведущего
@@ -743,9 +752,13 @@ function roundPlan() {
 function voteRows(ids, act, sel) {
   return `<ul class="chats pick">${ids.map(id => { const p = P(id); const prof = p.cards.prof != null && p.revealed.prof ? p.cards.prof : 'профессия скрыта';
     const n = view.vote?.votes ? Object.values(view.vote.votes).filter(x => x === id).length : null;
-    return `<li class="${sel === id ? 'sel' : ''}" data-k="${id}" data-act="${act}" data-id="${id}">${ava(p.name, p.id, 'sm')}<div class="ci"><div class="cn"><b>${esc(p.name)}</b></div><div class="cs">${esc(prof)}</div></div>
+    return `<li class="${sel === id ? 'sel' : ''}" data-k="${id}" data-act="${act}" data-id="${id}">${ava(p.name, p.id, 'sm')}<div class="ci"><div class="cn"><b>${esc(p.name)}</b></div><div class="cs">${esc(prof)}</div>${mini(p)}</div>
       ${n ? `<span class="cnt" data-pulse="${n}">${n}</span>` : ''}<span class="radio"></span></li>`; }).join('')}</ul>`;
 }
+
+// раскрытые карты (кроме профессии) — компактно, прямо в голосовании
+const mini = p => { const on = CATS.filter(c => c.key !== 'prof' && p.revealed[c.key]);
+  return on.length ? `<div class="mini">${on.map(c => `<span class="c-${c.key}"><i>${c.name}</i>${esc(p.cards[c.key])}</span>`).join('')}</div>` : ''; };
 
 function spCard(p) {
   if (!p) return '';
@@ -755,6 +768,12 @@ function spCard(p) {
 }
 
 const homeTab = () => me()?.spectator ? 'players' : 'me';
+// вкладки по порядку (на телефоне — только «Игра» и пульт ведущего)
+function tabList() {
+  if (phone.matches) return [[homeTab(), 'Игра'], ...(isHost() ? [['host', 'Ведущий']] : [])];
+  const t = [['me', 'Я'], ['players', 'Игроки'], ['bunker', 'Убежище'], ['log', 'Журнал'], ['host', 'Ведущий']];
+  return t.filter(([k]) => !(k === 'me' && me().spectator) && !(k === 'log' && wide.matches) && !(k === 'host' && !isHost()));
+}
 // что требуется от игрока прямо сейчас — для плашки на остальных вкладках
 function needOf() {
   const v = view, m = me();
@@ -837,28 +856,37 @@ function hostFlow() {
 function gameScreen() {
   const v = view;
   if (v.phase !== 'final') narr = false;
-  const tabs = [['me', 'Я'], ['players', 'Игроки'], ['bunker', 'Убежище'], ['log', 'Журнал']];
-  if (isHost()) tabs.push(['host', 'Ведущий']);
   if (me().spectator && tab === 'me') tab = 'players';
   if (tab === 'host' && !isHost()) tab = homeTab();
   const side = wide.matches;
   if (side && tab === 'log') tab = homeTab();
+  const mob = phone.matches;
+  if (mob && tab !== 'host') tab = homeTab(); // на телефоне всё на одном экране
+  if (!mob) drawer = null;
   const home = homeTab(), need = needOf();
   const top = tab === home ? (v.phase === 'final' ? finalPanel() : guideCard() + resultCard() + hostFlow()) : tab === 'host' ? hostFlow() : '';
-  const body = { me: meTab, players: playersTab, bunker: bunkerTab, log: logTab, host: hostTab }[tab]?.() ?? '';
+  const body = mob && tab === 'me' ? playersTab() + meTab() : { me: meTab, players: playersTab, bunker: bunkerTab, log: logTab, host: hostTab }[tab]?.() ?? '';
   const lastT = v.log.length ? v.log[v.log.length - 1].t : 0;
-  if (tab === 'log' || side) chatSeen = Math.max(chatSeen, lastT);
+  if (tab === 'log' || side || drawer === 'log') chatSeen = Math.max(chatSeen, lastT);
   const unread = v.log.filter(l => l.from && l.from !== v.me && l.t > chatSeen).length;
   const fi = { reveal: 0, justify: 2, discuss: 1, vote: 2, hostpick: 2, roundEnd: 3 }[v.stage] ?? -1;
   const flow = v.phase === 'game' ? `<div class="flow">${['Речи', 'Обсуждение', kicksIn(v.round) ? 'Голосование' : 'Без голосования'].map((x, i) => `<span class="${i < fi ? 'done' : i === fi ? 'on' : ''}${i === 2 && !kicksIn(v.round) ? ' skip' : ''}">${x}</span>`).join('')}</div>` : '';
   const kl = Math.max(0, v.kicksLeft);
-  return `<div class="pin" data-in="down"><div class="pin-in">${stageLine()}${flow}
+  const last = mob && [...v.log].reverse().find(l => l.from);
+  const nav = !mob ? `<nav class="tabs">${tabList().map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge" data-pulse="${unread}">${unread > 9 ? '9+' : unread}</i>` : ''}${k === home && need && tab !== home ? '<i class="badge dot" data-in="pop"></i>' : ''}</button>`).join('')}</nav>`
+    : `<nav class="dock">${isHost() ? `<button class="dk-host${tab === 'host' ? ' on' : ''}" data-tab="${tab === 'host' ? home : 'host'}">${svg('host')}<span>Пульт</span>${need && tab !== home ? '<i class="badge dot" data-in="pop"></i>' : ''}</button>` : ''}
+      <button class="dk-chat" data-act="drawer" data-v="log">${svg('log')}<span class="dk-t">${last ? `<b>${esc(P(last.from)?.name || '?')}:</b> ${esc(last.text)}` : '<span class="muted">Чат и журнал игры</span>'}</span>${unread ? `<i class="badge" data-pulse="${unread}">${unread > 9 ? '9+' : unread}</i>` : ''}</button></nav>`;
+  const dr = mob && drawer ? `<div class="drawer" data-k="dr-${drawer}"><div class="dr-in${drawer === 'log' ? ' chat' : ''}" role="dialog" aria-modal="true">
+      <div class="dr-h"><b>${drawer === 'log' ? 'Чат и журнал' : 'Катастрофа и убежище'}</b><button class="x" data-act="drClose" aria-label="Закрыть">✕</button></div>
+      <div class="dr-b">${drawer === 'log' ? logTab() : bunkerTab()}</div></div></div>` : '';
+  const bk = mob ? `<button class="bk" data-act="drawer" data-v="bunker"><span>☢️ ${esc(v.catastrophe.title)}</span><b>Убежище</b></button>` : '';
+  return `<div class="pin" data-in="down"><div class="pin-in">${bk}${stageLine()}${flow}
       <div class="pfoot">${roundPlan()}<div class="nums"><span><b data-pulse="${v.aliveCount}">${v.aliveCount}</b>в игре</span><span><b data-pulse="${v.capacity}">${v.capacity}</b>мест</span>
       ${v.phase === 'game' ? `<span class="${kl ? 'hot' : ''}"><b data-pulse="${kl}">${kl}</b>изгнать</span>` : ''}</div></div>
     </div>${need && tab !== home ? `<button class="nudge" data-tab="${home}" data-in="down"><span class="ni">${need.ico}</span><b>${need.t}</b><span class="go">Перейти</span></button>` : ''}</div>
     <main class="t-${tab}${tab === 'log' ? ' chat' : ''}" data-k="t-${tab}" data-in="up">${top}${body}</main>${narr && v.phase === 'final' && v.report ? narratorScreen() : ''}
     ${side ? `<aside class="side" data-k="side"><div class="side-h">${svg('log')}<b>Журнал</b></div>${logTab()}</aside>` : ''}
-    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator) && !(k === 'log' && side)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge" data-pulse="${unread}">${unread > 9 ? '9+' : unread}</i>` : ''}${k === home && need && tab !== home ? '<i class="badge dot" data-in="pop"></i>' : ''}</button>`).join('')}</nav>`;
+    ${nav}${dr}`;
 }
 
 function meTab() {
@@ -867,9 +895,11 @@ function meTab() {
   const can = k => turn && (v.round !== 1 || m.revealed.prof || k === 'prof');
   const status = !m.alive ? '<div class="sys" data-in="pop">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
   const fl = [m.flags.immune && '🛡 защищены от голосов', m.flags.double && '✌️ двойной голос', m.flags.blocked && '🚫 без голоса'].filter(Boolean);
-  const opened = CATS.filter(c => m.revealed[c.key]).length;
-  return `${status}${fl.length ? `<div class="card small flags" data-in="pop">В этом раунде: ${fl.join(', ')}</div>` : ''}
-    <div class="cap">Ваши карты <span class="cnum">открыто ${opened} из ${CATS.length}</span></div>
+  const opened = CATS.filter(c => m.revealed[c.key]).length, fold = phone.matches;
+  const head = `${status}${fl.length ? `<div class="card small flags" data-in="pop">В этом раунде: ${fl.join(', ')}</div>` : ''}
+    <div class="cap${fold ? ` fold${myOpen ? ' open' : ''}" data-act="myToggle` : ''}">Ваши карты и спецусловия <span class="cnum">открыто ${opened} из ${CATS.length}</span>${fold ? '<span class="chev" aria-hidden="true"></span>' : ''}</div>`;
+  if (fold && !myOpen) return head;
+  return `${head}
     <p class="muted small intro">Карты видите только вы. В свой ход раскрываете их — тогда их увидят все.</p>
     <ul class="cards group mycards">${CATS.map(c => `<li class="c-${c.key} ${m.revealed[c.key] ? 'open' : ''}" data-pulse="${m.revealed[c.key] ? 1 : 0}" data-fx="flip">
       <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</div>
@@ -884,7 +914,7 @@ function meTab() {
 function playersTab() {
   const ps = players();
   const allOpen = ps.every(p => openPl.has(p.id));
-  return `<div class="legend small"><span><span class="lk on"></span>раскрыто всем</span><span><span class="lk"></span>скрыто</span>
+  return `${phone.matches ? '<div class="cap">Игроки</div>' : ''}<div class="legend small"><span><span class="lk on"></span>раскрыто всем</span><span><span class="lk"></span>скрыто</span>
       <button class="link" data-act="plAll">${allOpen ? 'Свернуть всех' : 'Развернуть всех'}</button></div>
     <ul class="chats group plist">${ps.map(p => {
     const n = CATS.filter(c => p.revealed[c.key]).length, open = openPl.has(p.id);
@@ -984,6 +1014,8 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]');
+  if (e.target.classList?.contains('drawer')) return closeDrawer();
+  if (t && t.dataset.tab === 'bunker' && phone.matches) return openDrawer('bunker');
   if (t) { tab = t.dataset.tab; logJump = tab === 'log'; window.scrollTo(0, 0); return render(); }
   const b = e.target.closest('[data-act]');
   if (!b || b.disabled) return;
@@ -1066,6 +1098,9 @@ document.addEventListener('click', e => {
       }
       return confirmModal(`<b>${esc(s.title)}</b><br>${esc(s.text)}`, 'Применить', () => use(null));
     }
+    case 'drawer': return openDrawer(b.dataset.v);
+    case 'drClose': return closeDrawer();
+    case 'myToggle': myOpen = !myOpen; return render();
     case 'plToggle': openPl.has(id) ? openPl.delete(id) : openPl.add(id); return render();
     case 'plAll': { const ps = players(); const all = ps.every(p => openPl.has(p.id)); ps.forEach(p => all ? openPl.delete(p.id) : openPl.add(p.id)); return render(); }
     case 'toggleAdmin': openAdmin = openAdmin === id ? null : id; return render();
@@ -1082,6 +1117,24 @@ document.addEventListener('click', e => {
     default: return dispatch({ type: act });
   }
 });
+
+// свайп на телефоне: убежище ← игра → пульт ведущего → чат
+let sw = null;
+document.addEventListener('touchstart', e => {
+  const t = e.touches[0];
+  sw = e.touches.length === 1 && phone.matches && net && view && view.phase !== 'lobby' && !drawer && !$('#modal.show, #tour, .narr')
+    && !e.target.closest('.pin, .chips, .reacts, input, textarea, select') ? { x: t.clientX, y: t.clientY } : null;
+}, { passive: true });
+document.addEventListener('touchend', e => {
+  if (!sw) return;
+  const t = e.changedTouches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+  sw = null;
+  if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+  const list = tabList().map(([k]) => k), i = list.indexOf(tab) + (dx < 0 ? 1 : -1);
+  if (i < 0) return openDrawer('bunker');
+  if (i >= list.length) return openDrawer('log');
+  tab = list[i]; window.scrollTo(0, 0); render();
+}, { passive: true });
 
 // ---------- запуск ----------
 if ('serviceWorker' in navigator && !qs.has('local') && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
