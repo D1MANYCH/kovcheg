@@ -1,6 +1,6 @@
-import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=17';
+import { CATS, CAT_NAME, PACKS, THREATS } from './data.js?v=19';
 import { cardInfo } from './info.js?v=17';
-import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, RULES, rulesOf, roundsOf } from './game.js?v=18';
+import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, resume, makeSchedule, turnQuota, MAX_PLAYERS, MIN_PLAYERS, RULES, rulesOf, roundsOf } from './game.js?v=19';
 import { HostNet, ClientNet, cryptoOk } from './net.js?v=17';
 
 const $ = s => document.querySelector(s);
@@ -8,7 +8,7 @@ const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div cl
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '18';
+const VERSION = '19';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -504,13 +504,20 @@ function finalPanel() {
   const card = p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
     <div class="cs">${esc(p.cards.prof || '')}${hint('prof', p.cards.prof)}</div>
     <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on c-${c.key}"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}${hint(c.key, p.cards[c.key])}</span></li>`).join('')}</ul></div></li>`;
-  const cls = { revived: 'ok', norod: '', losses: '', dead: 'bad' }, ico = { true: '✅', false: '❌', null: '⚠️' };
-  const evIco = { ok: '✅', hurt: '⚠️', fail: '❌' };
-  const events = rp?.total ? `<div class="cap">Что было дальше</div>${rp.events.map(e => `<div class="card ev ${e.res}"><div class="ev-h"><b>${esc(e.title)}</b><span class="muted small">${esc(e.force)}</span></div>
-      <p class="small">${esc(e.text)}</p><p class="ev-r">${evIco[e.res]} ${esc(e.result)}</p>${e.items.length ? `<p class="small muted">Помогло: ${esc(e.items.join(', '))}</p>` : ''}</div>`).join('')}
-    ${rp.pending ? (h ? `<button class="btn" data-act="nextEvent">${rp.events.length ? 'Что было дальше…' : 'Что случилось в бункере…'}</button>` : `<p class="small muted center">Ведущий раскрывает события: ${rp.events.length} из ${rp.total}</p>`) : ''}` : '';
-  const report = rp && !rp.pending ? `<div class="card hl"><div class="verdict ${cls[rp.outcome]}">${esc(rp.title)}<small>расчёт по картам выживших и бункера${rp.years ? ` · ${esc(v.catastrophe?.stay || '')} под землёй` : ''}</small></div>
-      <ul class="reasons small">${rp.reasons.filter(r => !r.ev).map(r => `<li>${ico[r.ok]} ${esc(r.text)}</li>`).join('')}</ul></div>` : '';
+  const ico = { true: '✅', false: '❌', null: '⚠️' }, evIco = { ok: '✅', hurt: '⚠️', fail: '❌' };
+  const evCard = e => `<div class="card ev ${e.res || ''}">${e.when ? `<div class="ev-w">${esc(e.when)}</div>` : ''}<div class="ev-h"><b>${esc(e.title)}</b>${e.force ? `<span class="muted small">${esc(e.force)}</span>` : ''}</div>
+      <p class="${e.res === 'neutral' ? '' : 'small'}">${esc(e.text)}</p>${e.result ? `<p class="ev-r">${evIco[e.res] || ''} ${esc(e.result)}</p>` : ''}
+      ${e.heroes?.length ? `<p class="small">🏅 Отличились: ${esc(e.heroes.join(', '))}</p>` : ''}${e.items?.length ? `<p class="small muted">Помогло: ${esc(e.items.join(', '))}</p>` : ''}</div>`;
+  const events = rp?.total ? `<div class="cap">Летопись убежища</div>${rp.events.map(evCard).join('')}
+    ${rp.pending ? (h ? `<button class="btn" data-act="nextEvent">${rp.events.length ? 'Что было дальше…' : 'Открыть летопись'}</button><button class="btn ghost" data-act="allEvents">Показать всё сразу</button>`
+      : `<p class="small muted center">Ведущий открывает летопись: ${rp.events.length} из ${rp.total}</p>`) : ''}` : '';
+  const survived = rp && (rp.survived ?? rp.outcome !== 'dead');
+  const SUB = { revived: 'и возродили человечество', norod: 'но род прервётся', losses: 'но дорогой ценой', dead: 'убежище не стало спасением' };
+  const report = rp && !rp.pending ? `<div class="card hl verdict-card ${survived ? 'ok' : 'bad'}"><div class="verdict ${survived ? 'ok' : 'bad'}"><span class="vbig">${survived ? '✅ ВЫЖИЛИ' : '💀 НЕ ВЫЖИЛИ'}</span>${esc(SUB[rp.outcome] || rp.title)}
+        <small>расчёт по картам выживших и бункера${rp.years ? ` · ${esc(v.catastrophe?.stay || '')} под землёй` : ''}</small></div>
+      ${rp.epilogue ? `<p class="epi">${esc(rp.epilogue)}</p>` : ''}
+      ${rp.survivors ? `<p class="small">${rp.survivors.length ? `🚪 Вышли на поверхность: <b>${esc(rp.survivors.join(', '))}</b>` : '🚪 На поверхность не вышел никто'}${rp.lost?.length ? `<br>🕯 Погибли в убежище: ${esc(rp.lost.join(', '))}` : ''}</p>` : ''}
+      <div class="cap">Почему так</div><ul class="reasons small">${rp.reasons.filter(r => !r.ev).map(r => `<li>${ico[r.ok]} ${esc(r.text)}</li>`).join('')}</ul></div>` : '';
   return `<div class="card final hero2"><div class="muted small">${esc(v.catastrophe?.title || '')}</div><h3>В убежище попали ${surv.length} из ${v.startCount || players().length}</h3>
       <p class="small muted">Все карты теперь открыты.</p></div>
     ${events}
@@ -673,7 +680,7 @@ function bunkerTab() {
       ${v.schedule ? `<p class="small">Изгоняем по раундам: ${v.schedule.map((k, i) => `${i + 1}-й — ${k}`).join(', ')}. Мест в убежище: ${v.capacity}.</p>` : ''}</div>
     <div class="card"><div class="muted small">Катастрофа</div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p>
       <p class="small">Провести в убежище: <b>${esc(c.stay)}</b><br>Выжило: <b>${esc(c.survivors)}</b></p></div>
-    <div class="card"><div class="muted small">Убежище</div>
+    <div class="card"><div class="muted small">Убежище</div>${b.origin ? `<h3>${esc(b.origin.title)}</h3><p class="legend">${esc(b.origin.text)}</p>` : ''}
       <p>Площадь: <b>${b.area} м²</b> · Еды на <b>${b.months} мес.</b> · Мест: <b>${v.capacity}</b></p>
       <ul class="list">${b.features.map(f => `<li>${esc(f)}${hint('features', f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
     ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat.text)}</p></div>` : ''}`;

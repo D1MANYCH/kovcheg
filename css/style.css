@@ -172,6 +172,9 @@ details summary{cursor:pointer;margin:2px 0;color:var(--acc);font-weight:600}
 .verdict small{display:block;font-size:13px;font-weight:500;color:var(--muted)}
 .ev{border-left:4px solid var(--muted)}.ev.ok{border-left-color:var(--ok)}.ev.hurt{border-left-color:#d9822b}.ev.fail{border-left-color:var(--bad)}
 .ev-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline}.ev p{margin:6px 0 0}.ev-r{font-weight:600}
+.ev.neutral{border-left-color:var(--acc)}.ev-w{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:2px}
+.verdict .vbig{display:block;font-size:28px;letter-spacing:.03em;margin-bottom:2px}.card.verdict-card.bad{box-shadow:inset 0 0 0 2px var(--bad)}.card.verdict-card.ok{box-shadow:inset 0 0 0 2px var(--ok)}
+.epi{font-style:italic;line-height:1.45}.legend{margin-top:0}
 .reasons{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:6px;line-height:1.35}
 .meter{height:6px;border-radius:3px;background:var(--seg);overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:var(--acc)}
 /* обучение */

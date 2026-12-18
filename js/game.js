@@ -2,7 +2,8 @@ import {
   CATS, CAT_NAME, PROFESSIONS, HEALTH, SEVERITY, HOBBIES, PHOBIAS, TRAITS, FACTS, BAGGAGE,
   CATASTROPHES, BUNKER_FEATURES, THREATS, EVENTS, SPECIALS, SPECIALS_PER_PLAYER,
   PACKS, FAMILY_EXCLUDE, FAMILY_EXTRA, HARD_HEALTH_EXCLUDE, HARD_EXTRA,
-} from './data.js?v=17';
+  BUNKER_ORIGINS, BUNKER_FINDS, BUNKER_FINDS_HARD, EPISODES, EPILOGUES,
+} from './data.js?v=19';
 import { cardInfo } from './info.js?v=17';
 
 const rnd = n => Math.floor(Math.random() * n);
@@ -174,6 +175,7 @@ function startGame(st) {
     features: Array.from({ length: roundsOf(st) }, () => draw(st, 'features')),
     open: 0,
   };
+  pickOrigin(st);
   st.threat = pick(THREATS.filter(t => famOk(st)(t.text)));
   st.extraEvents = [];
   for (const p of st.players) {
@@ -186,6 +188,14 @@ function startGame(st) {
   if (pack(st) !== 'classic') log(st, `Набор карт: ${PACKS[pack(st)].name}.`);
   log(st, `Катастрофа: ${st.catastrophe.title}. Мест в бункере: ${capacity(st)} из ${ps.length}.`);
   nextRound(st);
+}
+
+// легенда убежища; при потопе бункер в горах — убежища в низине не подходят
+function pickOrigin(st) {
+  const ok = o => !(o.nofam && pack(st) === 'family') && !(o.low && st.catastrophe?.title === 'Всемирный потоп');
+  if (st.bunker.origin && ok(st.bunker.origin)) return;
+  const o = pick(BUNKER_ORIGINS.filter(ok));
+  st.bunker.origin = { id: o.id, title: o.title, text: o.text, low: o.low };
 }
 
 function nextRound(st) {
@@ -374,11 +384,11 @@ function nextEvent(st) {
   const ev = st.report?.events || [];
   if (st.phase !== 'final' || st.eventsShown >= ev.length) return;
   const e = ev[st.eventsShown++];
-  log(st, `${e.title}: ${e.result}`);
+  log(st, `${e.when}. ${e.title}${e.result ? `: ${e.result}` : ''}`);
   if (st.eventsShown === ev.length) log(st, `Итог: ${st.report.title}`);
 }
 
-// ---------- финальные события: 1–3 случайных, вес зависит от катастрофы ----------
+// ---------- финальные события: 1–3 случайных, вес зависит от катастрофы и убежища ----------
 const EVENT_COUNT = [1, 2, 2, 3];
 const rollLevel = st => {
   const r = Math.random(), p = pack(st);
@@ -386,7 +396,8 @@ const rollLevel = st => {
 };
 function rollEvents(st) {
   const cat = st.catastrophe?.title, preg = alive(st).some(p => /беременна/.test(p.cards?.bio || ''));
-  const w = e => e.only || (e.nofam && pack(st) === 'family') || (e.cond === 'pregnant' && !preg) ? 0 : e.w?.[cat] ?? e.base ?? 1;
+  const ow = BUNKER_ORIGINS.find(o => o.id === st.bunker?.origin?.id)?.w || {};
+  const w = e => e.only || (e.nofam && pack(st) === 'family') || (e.cond === 'pregnant' && !preg) ? 0 : (e.w?.[cat] ?? e.base ?? 1) * (ow[e.id] ?? 1);
   const pool = EVENTS.filter(e => w(e) > 0);
   const out = (st.extraEvents || []).map(x => ({ ...x, level: rollLevel(st) }));
   for (let n = pick(EVENT_COUNT); n > 0 && pool.length; n--) {
@@ -581,11 +592,12 @@ export function handle(st, pid, a) {
     case 'giveSpecial': needHost(); { const t = P(st, a.target); if (!t) throw err('Нет игрока'); t.specials.push({ ...SPECIALS[draw(st, 'specials')], used: false }); log(st, `Ведущий выдал ${t.name} новое спецусловие`); } return;
     case 'schedule': needHost(); { const i = st.round - 1; st.schedule[i] = Math.max(st.kicked, (st.schedule[i] || 0) + (a.delta || 0)); } return;
     case 'capacity': needHost(); st.capacityBonus += a.delta || 0; log(st, `Ведущий изменил число мест: ${capacity(st)}`); return;
-    case 'rerollCatastrophe': needHost(); inGame(); st.catastrophe = CATASTROPHES[draw(st, 'catastrophe')]; log(st, `Новая катастрофа: ${st.catastrophe.title}`); return;
+    case 'rerollCatastrophe': needHost(); inGame(); st.catastrophe = CATASTROPHES[draw(st, 'catastrophe')]; pickOrigin(st); log(st, `Новая катастрофа: ${st.catastrophe.title}`); return;
     case 'openFeature': needHost(); inGame(); st.bunker.open = Math.min(st.bunker.features.length, st.bunker.open + 1); log(st, `Открыта карта бункера: ${st.bunker.features[st.bunker.open - 1]}`); return;
     case 'finish': needHost(); inGame(); finish(st); return;
     case 'lobby': needHost(); backToLobby(st); return;
     case 'nextEvent': needHost(); nextEvent(st); return;
+    case 'allEvents': needHost(); while (st.phase === 'final' && st.eventsShown < (st.report?.events?.length || 0)) nextEvent(st); return;
     default: throw err('Неизвестное действие');
   }
 }
@@ -594,7 +606,21 @@ export function handle(st, pid, a) {
 const NEED_NAME = { food: 'еда и вода', tech: 'техника и энергия', build: 'ремонт и стройка', med: 'медицина', defense: 'защита', psych: 'психология и порядок', know: 'знания', morale: 'боевой дух' };
 const PERSON_CATS = ['prof', 'hobby', 'health', 'phobia', 'trait', 'fact', 'baggage'];
 
-// детерминированный расчёт по открытым картам выживших и бункера
+// название карты без уточнения в скобках: «Охотник (стаж 5 лет)» → «Охотник»
+const base = t => String(t ?? '').replace(/ \([^()]*\)$/, '');
+const plural = (n, a, b, c) => { const x = n % 100, y = n % 10; return x >= 11 && x <= 14 ? c : y === 1 ? a : y >= 2 && y <= 4 ? b : c; };
+// подпись карточки летописи: m — месяцев от входа, M — весь срок
+function whenTxt(m, M) {
+  if (m >= M) return 'Перед выходом';
+  if (m <= 0) return 'Первая ночь';
+  if (m < 0.3) return 'Первая неделя';
+  if (m < 1.5) return 'Первый месяц';
+  if (m < 11.5) { const n = Math.round(m); return n === 6 ? 'Через полгода' : `Через ${n} ${plural(n, 'месяц', 'месяца', 'месяцев')}`; }
+  const y = Math.round(m / 6) / 2;
+  return y === 1 ? 'Через год' : y === 1.5 ? 'Через полтора года' : `Через ${String(y).replace('.', ',')} ${y % 1 ? 'года' : ageWord(y)}`;
+}
+
+// детерминированный расчёт по открытым картам выживших и бункера + летопись: события по порядку времени
 export function survivalReport(st) {
   const ppl = alive(st).filter(p => p.cards?.bio);
   const reasons = [];
@@ -603,16 +629,42 @@ export function survivalReport(st) {
   const put = (tags, who) => { for (const k in tags) { sum[k] = (sum[k] || 0) + tags[k]; if (who && tags[k] > 0) (by[k] = by[k] || {})[who] = (by[k][who] || 0) + tags[k]; } };
   const bios = new Map();
   const top = k => Object.entries(by[k] || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]).join(', ');
+  const years = st.catastrophe?.years || 0, M = (years || 1) * 12;
+  const at = (a, b) => M * (a + Math.random() * (b - a));
+  const chron = [];
+  const lost = new Map(); // id → месяц гибели
   let score = 0;
+  const done = (outcome, rest) => {
+    const survived = outcome !== 'dead';
+    const TITLE = { revived: 'Выжили и возродили человечество', norod: 'Выжили, но род прервётся', losses: 'Выжили, но дорогой ценой', dead: 'Не выжили' };
+    const events = chron.sort((a, b) => a.m - b.m).map(({ m, ...c }) => ({ ...c, when: whenTxt(m, M) }));
+    return {
+      outcome, survived, title: TITLE[outcome], score, reasons, years, events,
+      survivors: survived ? rest.map(p => p.name) : [],
+      lost: ppl.filter(p => !survived || !rest.includes(p)).map(p => p.name),
+      epilogue: pick(EPILOGUES[outcome]),
+    };
+  };
 
   // 1. медик и здоровье
   const medics = ppl.filter(p => ['prof', 'hobby'].some(c => (cardInfo(c, p.cards[c])?.tags.med || 0) >= 1));
   const hasMed = medics.length > 0;
   const dead = hasMed ? [] : ppl.filter(p => /критическое состояние\)$/.test(p.cards.health || ''));
   if (hasMed) add(true, `Медик есть: ${medics.map(p => p.name).join(', ')}`);
-  for (const p of dead) { add(false, `${p.name} умирает без врача (${p.cards.health})`); score -= 1; }
+  for (const p of dead) {
+    add(false, `${p.name} умирает без врача (${p.cards.health})`); score -= 1;
+    chron.push({ m: Math.min(at(0.02, 0.1), 0.2 + Math.random()), kind: 'loss', title: 'Без врача', text: `${base(p.cards.health)}: без лечения болезнь берёт своё.`, res: 'fail', result: `${p.name} не переживает первых недель.` });
+  }
   const live = ppl.filter(p => !dead.includes(p));
-  if (!live.length) return { outcome: 'dead', title: 'Все погибли', score: -99, reasons, years: st.catastrophe?.years || 0 };
+  const pk = pack(st), seen = new Set();
+  const fill = (text, p, extra = {}) => text.replace('{name}', p.name).replace('{n}', ppl.length).replace('{item}', extra.item || '').replace('{alt}', extra.alt || '');
+  const choose = list => { const fresh = list.filter(p => !seen.has(p.id)); const p = pick(fresh.length ? fresh : list); seen.add(p.id); return p; };
+  const origin = BUNKER_ORIGINS.find(o => o.id === st.bunker?.origin?.id);
+  if (ppl.length) {
+    const find = origin && Math.random() < 0.6 ? pick(origin.finds) : pick([...BUNKER_FINDS, ...(pk === 'hardcore' ? BUNKER_FINDS_HARD : [])]);
+    chron.push({ m: 0, kind: 'find', title: 'Что ждало внутри', text: fill(find, choose(live.length ? live : ppl)), res: 'neutral' });
+  }
+  if (!live.length) return done('dead', []);
   for (const p of live) {
     const b = cardInfo('bio', p.cards.bio); bios.set(p.id, b); put(b.tags, null);
     for (const c of PERSON_CATS) { const i = cardInfo(c, p.cards[c]); if (i) put(i.tags, p.name); }
@@ -638,21 +690,68 @@ export function survivalReport(st) {
     else { score -= 3; add(false, `Испытание провалено: никто не разбирается (${ks.map(k => NEED_NAME[k]).join(' / ')})`); }
   }
 
-  // 3б. финальные события: навык + 2 за каждый предмет-ответ против силы события
-  const owned = new Set([...live.flatMap(p => Object.values(p.cards || {})), ...(st.bunker?.features || [])]);
-  const lost = new Set();
-  const events = [];
-  for (const { id, level, exile } of st.events || []) {
-    const e = EVENTS.find(x => x.id === id); if (!e) continue;
+  // 3б. финальные события по порядку: навык + 2 за каждый предмет-ответ против силы события
+  const feats = st.bunker?.features || [];
+  const both = ts => ts.flatMap(t => [t, base(t)]);
+  const owned = new Set(both([...live.flatMap(p => PERSON_CATS.map(c => p.cards[c]).filter(Boolean)), ...feats]));
+  const inBunker = new Set(both(feats));
+  const aliveAt = m => live.filter(p => !(lost.get(p.id) <= m));
+  // чья карта помогла больше всех: навык по нужным тегам + 2 за предмет-ответ
+  const hero = (p, ks, counter) => {
+    let best = null, sc = 0;
+    for (const c of PERSON_CATS) {
+      const t = p.cards[c]; if (!t) continue;
+      let v = ks.reduce((a, k) => a + Math.max(0, cardInfo(c, t)?.tags[k] || 0), 0);
+      if (counter.includes(t) || counter.includes(base(t))) v += 2;
+      sc += v; if (v > (best?.v || 0)) best = { v, card: base(t) };
+    }
+    return sc > 0 ? { sc, text: `${p.name} (${best.card})` } : null;
+  };
+  const pregMonths = p => +(p.cards.bio.match(/беременна \((\d+)/)?.[1] || 6);
+  const evs = (st.events || []).map(x => ({ ...x, e: EVENTS.find(e => e.id === x.id) })).filter(x => x.e);
+  for (const x of evs) {
+    const mom = live.find(p => bios.get(p.id).pregnant);
+    x.m = x.id === 'hatch' ? M : x.id === 'birth' && mom ? Math.min(M * 0.95, Math.max(0.3, 9 - pregMonths(mom))) : x.e.only ? at(0.1, 0.4) : at(0.12, 0.9);
+  }
+  evs.sort((a, b) => a.m - b.m);
+  let birthRes = null;
+  for (const { e, level, exile, m } of evs) {
     const ks = [].concat(e.need), [force, thr] = e.levels[level] || e.levels[0];
-    const items = e.counter.filter(c => owned.has(c));
-    const have = Math.round((ks.reduce((a, k) => a + (sum[k] || 0), 0) + 2 * items.length) * 10) / 10;
+    const pool = aliveAt(m);
+    const mom = e.victim === 'pregnant' ? pool.find(p => bios.get(p.id).pregnant) : null;
+    if (e.victim === 'pregnant' && !mom) continue;
+    const used = e.counter.filter(c => owned.has(c));
+    const have = Math.round((ks.reduce((a, k) => a + (sum[k] || 0), 0) + 2 * used.length) * 10) / 10;
     let res = have >= thr ? 'ok' : have >= thr - 1 ? 'hurt' : 'fail', victim = null;
-    if (res === 'hurt') { const v = live.filter(p => !lost.has(p.id)); if (v.length > 1) { victim = pick(v); lost.add(victim.id); } else res = 'fail'; }
+    if (mom && res !== 'ok') victim = mom;
+    else if (res === 'hurt') { if (pool.length > 1) victim = pick(pool); else res = 'fail'; }
+    if (victim) lost.set(victim.id, m);
+    if (e.id === 'birth') birthRes = res;
     const result = e[res].replace('{name}', victim?.name || '');
+    const heroes = res === 'fail' ? [] : pool.filter(p => p !== victim).map(p => hero(p, ks, e.counter)).filter(Boolean).sort((a, b) => b.sc - a.sc).slice(0, 2).map(h => h.text);
     score += { ok: 1, hurt: -1, fail: -3 }[res];
-    events.push({ title: e.title, text: e.text.replace('{exile}', exile || 'Изгнанник'), force, res, result, items, victim: victim?.name || null });
-    reasons.push({ ok: res === 'ok' ? true : res === 'hurt' ? null : false, ev: true, text: `${e.title} (${force}): ${result}${items.length ? ' Помогло: ' + items.join(', ') + '.' : ''}` });
+    chron.push({ m, kind: 'event', title: e.title, text: e.text.replace('{exile}', exile || 'Изгнанник'), force, res, result, heroes, items: used.filter(c => inBunker.has(c)), victim: victim?.name || null });
+    reasons.push({ ok: res === 'ok' ? true : res === 'hurt' ? null : false, ev: true, text: `${e.title} (${force}): ${result}${used.length ? ' Помогло: ' + used.join(', ') + '.' : ''}` });
+  }
+  const rest = live.filter(p => !lost.has(p.id));
+
+  // 3в. нейтральные эпизоды — на счёт не влияют
+  const cat = st.catastrophe?.title;
+  const cardOf = (p, list) => PERSON_CATS.map(c => p.cards[c]).find(t => t && (list.includes(t) || list.includes(base(t))));
+  let cand = EPISODES.filter(x => !(x.nofam && pk === 'family') && !(x.hard && pk !== 'hardcore') && (!x.cat || x.cat === cat) && !(x.m >= M * 0.95))
+    .map(x => ({ x, who: x.who ? live.filter(p => cardOf(p, x.who)) : [], feat: !!x.feat?.some(f => feats.includes(f)) }))
+    .filter(c => !(c.x.who || c.x.feat) || c.who.length || c.feat);
+  const weight = c => c.x.cat ? 4 : c.x.who || c.x.feat ? 3 : 1;
+  for (let n = Math.max(2, Math.min(4, 6 - evs.length)); n > 0 && cand.length;) {
+    let r = Math.random() * cand.reduce((a, c) => a + weight(c), 0), i = 0;
+    while (i < cand.length - 1 && (r -= weight(cand[i])) > 0) i++;
+    const [c] = cand.splice(i, 1), x = c.x;
+    const m = x.m ?? (x.at != null ? x.at * M : at(0.08, 0.92));
+    const now = aliveAt(m), heroes = c.who.filter(p => now.includes(p));
+    if (!now.length || (c.who.length && !heroes.length && !c.feat)) continue;
+    const p = choose(heroes.length ? heroes : now);
+    chron.push({ m, kind: 'episode', title: x.title, text: fill(x.text, p, { item: heroes.length ? base(cardOf(p, x.who)) : '', alt: x.alt && pick(x.alt) }), res: 'neutral' });
+    n--;
   }
 
   // 4. обуза и мораль
@@ -661,21 +760,18 @@ export function survivalReport(st) {
   if (mood < 0) { score -= 2; add(false, `Ссоры и упадок духа (конфликты перевешивают на ${Math.round(-mood * 10) / 10})`); }
   else if (mood >= 3) { score += 1; add(true, 'Крепкий дух команды'); }
 
-  // 5. продолжение рода
+  // 5. продолжение рода — только среди доживших до выхода
   const fertile = (p, male) => { const b = bios.get(p.id); return b.male === male && !b.infertile && b.age <= (male ? 65 : 45) && (!b.orient || /^гетеро|^бисексуал/.test(b.orient)); };
-  const pregnant = live.filter(p => bios.get(p.id).pregnant);
-  const pair = live.some(p => fertile(p, true)) && live.some(p => fertile(p, false));
-  const okPreg = pregnant.filter(() => hasMed || (sum.birth || 0) > 0);
-  const years = st.catastrophe?.years || 0;
-  const rod = pair || okPreg.length > 0;
+  const pregnant = rest.filter(p => bios.get(p.id).pregnant);
+  const pair = rest.some(p => fertile(p, true)) && rest.some(p => fertile(p, false));
+  const born = birthRes ? birthRes !== 'fail' : pregnant.length > 0 && (hasMed || (sum.birth || 0) > 0);
+  const rod = pair || born;
   if (pair) { score += 2; add(true, 'Есть пара, способная завести детей — род продолжится'); }
-  else if (okPreg.length) { score += 1; add(true, `Беременность (${okPreg.map(p => p.name).join(', ')}) — родится новый житель`); }
-  else if (pregnant.length) add(false, `${pregnant.map(p => p.name).join(', ')}: без медика роды под угрозой`);
+  else if (born) { score += 1; add(true, birthRes ? 'Родился ребёнок — в бункере новый житель' : `Беременность (${pregnant.map(p => p.name).join(', ')}) — родится новый житель`); }
+  else if (pregnant.length && !birthRes) add(false, `${pregnant.map(p => p.name).join(', ')}: без медика роды под угрозой`);
   if (!rod) { if (years >= 3) { score -= 2; add(false, `Пары для продолжения рода нет, а сидеть ${years} лет`); } else add(null, 'Пары для продолжения рода нет'); }
 
-  const outcome = score < -5 ? 'dead' : score < 1 ? 'losses' : !rod ? 'norod' : 'revived';
-  const TITLE = { revived: 'Выжили и возродили человечество', norod: 'Выжили, но род прервётся', losses: 'Выжили с потерями', dead: 'Все погибли' };
-  return { outcome, title: TITLE[outcome], score, reasons, years, events };
+  return done(!rest.length || score < -5 ? 'dead' : score < 1 ? 'losses' : !rod ? 'norod' : 'revived', rest);
 }
 
 // смена ведущего (передача роли или замена пропавшего): новый ведущий играет, старый-наблюдатель выбывает
@@ -751,7 +847,7 @@ export function viewFor(st, pid, online = {}) {
     } : null,
     lastResult: st.lastResult,
     catastrophe: st.catastrophe,
-    bunker: st.bunker ? { area: st.bunker.area, months: st.bunker.months, features: st.bunker.features.slice(0, st.bunker.open), total: st.bunker.features.length } : null,
+    bunker: st.bunker ? { area: st.bunker.area, months: st.bunker.months, origin: st.bunker.origin || null, features: st.bunker.features.slice(0, st.bunker.open), total: st.bunker.features.length } : null,
     threat: (st.phase === 'final' || omniscient) ? st.threat : null,
     startCount: st.startCount || null,
     report: st.phase === 'final' ? reportView(st) : null,
