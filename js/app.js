@@ -4,11 +4,83 @@ import { createState, addPlayer, handle, viewFor, cleanName, takeOver, pause, re
 import { HostNet, ClientNet, cryptoOk } from './net.js?v=17';
 
 const $ = s => document.querySelector(s);
-const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div class="hint">${esc(i.hint)}</div>` : ''; };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// «опытный: + плюс; − минус» → плюсы зелёным, минусы красным
+function fmtHint(h) {
+  let pre = '', body = String(h);
+  const m = body.match(/^([^:+−–-]{1,24}): (.+)$/);
+  if (m) [, pre, body] = m;
+  const parts = body.split(/;\s*/).filter(Boolean).map(s => `<span class="${/^\+/.test(s) ? 'pro' : /^[−–-]/.test(s) ? 'con' : ''}">${esc(s)}</span>`);
+  return `${pre ? `<span class="hw">${esc(pre)}</span>` : ''}${parts.join('')}`;
+}
+const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div class="hint">${fmtHint(i.hint)}</div>` : ''; };
+
+// ---------- плавная перерисовка: меняем только изменившиеся узлы ----------
+// data-k — ключ узла (другой ключ = новый узел), data-in — анимация появления,
+// data-pulse — анимация (data-fx, по умолчанию bump), когда значение меняется
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const EASE = 'cubic-bezier(.2,.8,.2,1)';
+const FX = {
+  up: [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
+  down: [{ opacity: 0, transform: 'translateY(-10px)' }, { opacity: 1, transform: 'none' }],
+  fade: [{ opacity: 0 }, { opacity: 1 }],
+  pop: [{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none' }],
+  left: [{ opacity: 0, transform: 'translateX(-16px)' }, { opacity: 1, transform: 'none' }],
+  right: [{ opacity: 0, transform: 'translateX(16px)' }, { opacity: 1, transform: 'none' }],
+  flip: [{ opacity: .3, transform: 'perspective(700px) rotateX(-75deg)' }, { opacity: 1, transform: 'none' }],
+  bump: [{ transform: 'none' }, { transform: 'scale(1.3)' }, { transform: 'none' }],
+};
+function fx(el, kind, delay = 0, duration = kind === 'bump' ? 420 : kind === 'flip' ? 520 : 340) {
+  if (!FX[kind] || !el.animate || calm.matches) return;
+  el.animate(FX[kind], { duration, delay, easing: EASE, fill: 'backwards' });
+}
+const keyOf = n => n.nodeType === 1 ? n.getAttribute('data-k') : null;
+function morph(root, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  const run = [];
+  patchKids(root, t.content, run, !root.firstChild);
+  run.forEach(f => f());
+}
+function patchKids(par, next, run, quiet) {
+  const olds = [...par.childNodes], keyed = new Map(), used = new Set();
+  for (const o of olds) { const k = keyOf(o); if (k != null && !keyed.has(k)) keyed.set(k, o); }
+  let i = 0, n = 0;
+  const out = [...next.childNodes].map(nw => {
+    const k = keyOf(nw);
+    let o = null;
+    if (k != null) { o = keyed.get(k); if (o && (used.has(o) || o.nodeName !== nw.nodeName)) o = null; }
+    else {
+      while (i < olds.length && (used.has(olds[i]) || keyOf(olds[i]) != null)) i++;
+      if (i < olds.length && olds[i].nodeName === nw.nodeName) o = olds[i++];
+    }
+    if (!o) { if (!quiet && nw.nodeType === 1 && nw.dataset.in) { const d = Math.min(n++, 6) * 45; run.push(() => fx(nw, nw.dataset.in, d)); } return nw; }
+    used.add(o); patch(o, nw, run); return o;
+  });
+  for (const o of olds) if (!used.has(o)) o.remove();
+  out.forEach((nd, j) => { if (par.childNodes[j] !== nd) par.insertBefore(nd, par.childNodes[j] || null); });
+}
+function patch(o, nw, run) {
+  if (o.nodeType !== 1) { if (o.nodeValue !== nw.nodeValue) o.nodeValue = nw.nodeValue; return; }
+  if (o.isEqualNode(nw)) return;
+  const was = o.getAttribute('data-pulse'), now = nw.getAttribute('data-pulse');
+  if (was != null && now != null && was !== now) run.push(() => fx(o, nw.dataset.fx || 'bump'));
+  for (const a of [...o.attributes]) if (!nw.hasAttribute(a.name) && !(a.name === 'open' && o.tagName === 'DETAILS')) {
+    o.removeAttribute(a.name);
+    if (a.name === 'checked') o.checked = false;
+  }
+  for (const a of nw.attributes) if (o.getAttribute(a.name) !== a.value) {
+    o.setAttribute(a.name, a.value);
+    // введённое пользователем не трогаем, пока не поменялось само значение
+    if (a.name === 'value' && o.tagName === 'INPUT' && o.value !== a.value) o.value = a.value;
+    if (a.name === 'checked') o.checked = true;
+  }
+  patchKids(o, nw, run, false);
+  if (o.tagName === 'SELECT') { const s = nw.querySelector('option[selected]'); if (s && o.value !== s.value) o.value = s.value; }
+}
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '20';
+const VERSION = '21';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -243,6 +315,8 @@ const SIG = {
 function signal(k) { const s = SIG[k]; beep(s.notes); if (soundOn) navigator.vibrate?.(s.vib); window.__signals?.push(k); }
 const myTurnIn = x => (x.stage === 'reveal' || x.stage === 'justify') && x.order[x.speaker] === x.me;
 function notify(prev, v) {
+  // начало партии и финал — на главную вкладку
+  if (prev && v && prev.phase !== v.phase && v.phase !== 'lobby') { tab = v.players.find(p => p.id === v.me)?.spectator ? 'players' : 'me'; window.scrollTo(0, 0); }
   if (!prev || !v || v.phase !== 'game') return;
   const before = prev.phase === 'game' && myTurnIn(prev) && prev.speaker === v.speaker && prev.round === v.round && prev.stage === v.stage;
   if (myTurnIn(v) && !before) { signal('turn'); toast(SIG.turn.text); }
@@ -282,29 +356,54 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2800);
 }
+// нижний лист: выезжает снизу, закрывается свайпом-анимацией вниз
+let sheetAnims = [], promptFn = null;
 function modal(html, onClick) {
   const m = $('#modal');
-  m.innerHTML = `<div class="sheet">${html}<button class="btn ghost" data-close>Отмена</button></div>`;
+  sheetAnims.forEach(a => a.cancel()); sheetAnims = [];
+  const again = m.classList.contains('show') && !m.dataset.closing;
+  delete m.dataset.closing;
+  m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><i class="grab"></i>${html}<button class="btn ghost" data-close>Отмена</button></div>`;
   m.classList.add('show');
+  if (!calm.matches && !again) {
+    m.animate(FX.fade, { duration: 220, easing: 'ease-out' });
+    m.firstChild.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 340, easing: EASE });
+  } else if (again) fx(m.firstChild, 'fade', 0, 180);
   m.onclick = e => {
     const b = e.target.closest('[data-v],[data-close]');
     if (e.target === m || (b && b.hasAttribute('data-close'))) return closeModal();
     if (b) { closeModal(); onClick(b.dataset.v); }
   };
 }
-function closeModal() { $('#modal').classList.remove('show'); $('#modal').innerHTML = ''; }
-function confirmModal(text, yes, fn) { modal(`<p>${text}</p><button class="btn" data-v="1">${yes}</button>`, fn); }
+function closeModal() {
+  const m = $('#modal');
+  if (!m.classList.contains('show') || m.dataset.closing) return;
+  const done = () => { if (!m.dataset.closing) return; delete m.dataset.closing; m.classList.remove('show'); m.innerHTML = ''; sheetAnims.forEach(a => a.cancel()); sheetAnims = []; };
+  m.dataset.closing = '1';
+  if (calm.matches) return done();
+  sheetAnims = [m.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: 'ease-in', fill: 'forwards' }),
+    m.firstChild.animate([{ transform: 'none' }, { transform: 'translateY(100%)' }], { duration: 220, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' })];
+  sheetAnims[0].finished.then(done, () => { });
+}
+function confirmModal(text, yes, fn, warn) { modal(`<p>${text}</p><button class="btn${warn ? ' warn' : ''}" data-v="1">${yes}</button>`, fn); }
+// вместо системного prompt(): поле ввода в нижнем листе
+function promptModal(title, value, fn, max = 20) {
+  promptFn = fn;
+  modal(`<p><b>${title}</b></p><form id="pmF" autocomplete="off"><input id="pmIn" maxlength="${max}" value="${esc(value)}" enterkeyhint="done"><button class="btn">Сохранить</button></form>`, () => { });
+  const i = $('#pmIn'); i.focus(); i.select();
+}
 
 const P = id => view.players.find(p => p.id === id);
 const me = () => P(view.me);
 const isHost = () => view && view.me === view.hostId;
 const players = () => view.players.filter(p => !p.spectator);
 
+const timerLeft = () => view?.timerEnd ? Math.max(0, Math.round((view.paused && view.pausedLeft != null ? view.pausedLeft : view.timerEnd - (Date.now() + offset)) / 1000)) : null;
 function timerTxt() {
-  if (!view?.timerEnd) return '';
-  const s = Math.max(0, Math.round((view.paused && view.pausedLeft != null ? view.pausedLeft : view.timerEnd - (Date.now() + offset)) / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const s = timerLeft();
+  return s == null ? '' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+const timerCls = () => { const s = timerLeft(); return s == null ? '' : s === 0 ? 'over' : s <= 10 && !view.paused ? 'hurry' : ''; };
 // ведущий: время речи вышло — ход завершается сам
 let timeUpKey = '';
 function checkTimeUp() {
@@ -315,7 +414,7 @@ function checkTimeUp() {
   try { handle(st, st.hostId, { type: 'timeUp' }); } catch (e) { console.warn(e.message); return; }
   broadcast();
 }
-setInterval(() => { checkHurry(); checkTimeUp(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.classList.toggle('over', timerTxt() === '0:00'); } }, 500);
+setInterval(() => { checkHurry(); checkTimeUp(); const t = $('#timer'); if (t) { t.textContent = timerTxt(); t.className = timerCls(); } }, 500);
 
 // ---------- экраны ----------
 const AVA = ['#e57373', '#ef9a50', '#9b87e0', '#5fb85a', '#3fb0bd', '#4f95dd', '#de6fa6'];
@@ -343,16 +442,13 @@ function render() {
   root.dataset.stage = !view || !net ? '' : view.phase === 'final' ? 'final' : view.phase === 'game' ? view.stage || '' : 'lobby';
   const doc = document.scrollingElement || document.documentElement;
   const atBottom = doc.scrollHeight - doc.scrollTop - innerHeight < 80;
-  const scroll = window.scrollY;
-  const ae = document.activeElement, chatSel = ae?.id === 'chatIn' ? [ae.selectionStart, ae.selectionEnd] : null;
-  if (!net) root.innerHTML = homeScreen();
-  else if (!view) root.innerHTML = `${header()}${waitScreen()}`;
-  else if (view.phase === 'lobby') root.innerHTML = header() + testBar() + alertBar() + lobbyScreen();
-  else root.innerHTML = header() + testBar() + alertBar() + gameScreen();
-  if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) { logJump = false; window.scrollTo(0, doc.scrollHeight); }
-  else window.scrollTo(0, scroll);
-  const ci = chatSel && $('#chatIn');
-  if (ci) { ci.focus({ preventScroll: true }); ci.setSelectionRange(...chatSel); }
+  morph(root, !net ? homeScreen()
+    : !view ? header() + waitScreen()
+    : header() + testBar() + alertBar() + (view.phase === 'lobby' ? lobbyScreen() : gameScreen()));
+  if (view && view.phase !== 'lobby' && tab === 'log' && (atBottom || logJump)) {
+    window.scrollTo({ top: doc.scrollHeight, behavior: logJump || calm.matches ? 'auto' : 'smooth' });
+    logJump = false;
+  }
 }
 setInterval(() => { if (net && (!view || status === 'hostlost')) render(); }, 2000); // диагностика, пока ждём ведущего
 
@@ -370,13 +466,13 @@ function header() {
 }
 
 function alertBar() {
-  if (session.role === 'host') return view.phase === 'final' || hostTipHidden ? '' : `<div class="alert">📱 Игра хранится на вашем телефоне. Если свернёте её или погасите экран, у игроков будет пауза, пока вы не вернётесь.<button class="x" data-act="hideTip" aria-label="Скрыть">✕</button></div>`;
+  if (session.role === 'host') return view.phase === 'final' || hostTipHidden ? '' : `<div class="alert" data-in="down"><span>📱 Ваш телефон — сервер игры. Не сворачивайте её: у всех будет пауза.</span><button class="x" data-act="hideTip" aria-label="Скрыть">✕</button></div>`;
   if (status === 'hostlost' || view.paused) {
     const d = deputy && view.players.find(p => p.id === deputy), sec = Math.round((Date.now() - lostAt) / 1000);
-    if (status === 'hostlost' && rescue && deputy === view.me) return `<div class="alert warn"><div>${view.paused ? 'Ведущий свернул игру и' : 'Ведущий'} не на связи ${sec} с. Если его телефон сел, продолжите игру сами — у вас есть копия партии.
-      ${sec >= 20 ? '<button class="btn sm" data-act="takeover">Стать ведущим</button>' : '<span class="muted">Кнопка появится через несколько секунд.</span>'}</div></div>`;
-    if (view.paused) return `<div class="alert">⏸ Ведущий свернул игру — пауза${view.timerEnd ? ', таймер остановлен' : ''}. Ждём его возвращения, всё продолжится само.${status === 'hostlost' && d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
-    return `<div class="alert warn">Ведущий не на связи — возможно, свернул игру или погас экран. Ждём, всё вернётся само.${d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
+    if (status === 'hostlost' && rescue && deputy === view.me) return `<div class="alert warn" data-in="down"><div>${view.paused ? 'Ведущий свернул игру и' : 'Ведущий'} не на связи ${sec} с. Если его телефон сел, продолжите игру сами — у вас есть копия партии.
+      ${sec >= 20 ? '<button class="btn sm" data-act="takeover" data-in="pop">Стать ведущим</button>' : '<span class="muted">Кнопка появится через несколько секунд.</span>'}</div></div>`;
+    if (view.paused) return `<div class="alert warn" data-in="down">⏸ Ведущий свернул игру — пауза${view.timerEnd ? ', таймер остановлен' : ''}. Ждём его возвращения, всё продолжится само.${status === 'hostlost' && d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
+    return `<div class="alert warn" data-in="down">Ведущий не на связи — возможно, свернул игру или погас экран. Ждём, всё вернётся само.${d && view.phase !== 'lobby' ? ` Если не вернётся, игру продолжит ${esc(d.name)}.` : ''}</div>`;
   }
   return '';
 }
@@ -390,7 +486,7 @@ function diagCard() {
   else if (status === 'nohost') hint = 'Серверы доступны, но ведущий не отвечает. Проверьте код (4 русские буквы). У ведущего игра должна быть открыта на экране. Сравните серверы с меню «⋮» у ведущего — нужен хотя бы один общий зелёный.';
   return `<div class="cap">Серверы связи</div><div class="group diag"><ul class="srv">${bs.map(b => `<li><span class="dot ${b.ok ? 'ok' : 'bad'}"></span><b>${esc(b.name)}</b><span class="muted small">порт ${b.port}</span>
     <span class="r small ${b.peer ? 'okt' : 'muted'}">${b.ok ? (b.peer ? 'есть связь с игрой' : 'подключено') : esc(b.err || 'подключение…')}</span></li>`).join('')}</ul>
-    ${hint ? `<p class="small hint">${hint}</p>` : ''}</div>`;
+    ${hint ? `<p class="small note">${hint}</p>` : ''}</div>`;
 }
 
 function testBar() {
@@ -401,7 +497,7 @@ function testBar() {
 }
 
 function waitScreen() {
-  return `<main class="chat"><div class="sys">${esc(statusText())}</div>${diagCard()}
+  return `<main class="chat" data-k="wait" data-in="up"><div class="wait"><i class="spin"></i><b>${esc(statusText())}</b><span class="muted small">Комната ${esc(session.code)}</span></div>${diagCard()}
     <button class="btn ghost" data-act="cancel">Отменить</button></main>`;
 }
 
@@ -411,11 +507,11 @@ function homeScreen() {
   const saved = session?.code;
   const room = normCode(qs.get('room'));
   const canResume = saved && (session.role === 'client' || store.getItem(HKEY));
-  return `<div class="home">
+  return `<div class="home" data-k="home">
     <div class="hero"><img src="icon.svg" alt="" width="88" height="88"><h1>Ковчег</h1>
       <p class="muted">Катастрофа уже случилась. Мест в убежище — на половину из вас.</p></div>
     ${HOWTO}
-    ${cryptoOk() ? '' : '<div class="alert warn">Браузер не поддерживает шифрование связи. Откройте игру по адресу https:// в Chrome, Safari или Firefox последней версии.</div>'}
+    ${cryptoOk() ? '' : '<div class="note">Браузер не поддерживает шифрование связи. Откройте игру по адресу https:// в Chrome, Safari или Firefox последней версии.</div>'}
     <div class="group"><label class="fld"><span>Ваше имя</span><input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Как вас называть в игре"></label></div>
     ${canResume ? `<button class="btn resume" data-act="resume">↩ Вернуться в комнату ${esc(saved)}</button>` : ''}
     <div class="group act${room ? ' on' : ''}"><div class="ah"><b>Войти в комнату</b><span class="muted small">Код скажет ведущий</span></div>
@@ -442,17 +538,17 @@ function lobbyScreen() {
   const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(view.code)}${qs.has('local') ? '&local' : ''}`;
   const n = players().length;
   const pk = PACKS[view.settings.pack] ? view.settings.pack : 'classic';
-  return `<main>
+  const h = isHost(), short = MIN_PLAYERS - n;
+  return `<main class="${h ? 'has-cta' : ''}" data-k="lobby" data-in="up">
     <div class="group center invite">
       <div class="muted small">Код комнаты</div><div class="bigcode">${esc(view.code)}</div>
       <div class="qr">${qrSvg(link)}</div><div class="muted small">Наведите камеру телефона</div>
-      <button class="btn" data-act="share" data-link="${esc(link)}">Пригласить ссылкой</button>
+      <button class="btn" data-act="invite" data-link="${esc(link)}">📨 Пригласить ссылкой</button>
     </div>
-    <div class="cap">Игроки · ${n}</div>
-    <ul class="chats group">${ps.map(p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${tags(p)}</div>
+    <div class="cap">Игроки · <span data-pulse="${n}">${n}</span><button class="link" data-act="rename">Сменить имя</button></div>
+    <ul class="chats group">${ps.map(p => `<li data-k="p-${p.id}" data-in="left">${ava(p.name, p.id, p.online ? 'live' : '')}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${tags(p)}</div>
       <div class="cs ${p.online ? 'on' : ''}">${p.online ? 'в сети' : 'не в сети'}</div></div>
-      ${isHost() && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul>
-    <button class="btn ghost" data-act="rename">Сменить имя</button>
+      ${h && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul>
     <div class="cap">Правила</div>
     <div class="group packs">${isHost() ? Object.entries(RULES).map(([k, r]) => `<button class="pk${rulesOf(view) === k ? ' on' : ''}" data-act="rules" data-v="${k}"><b>${r.name}</b><span class="small muted">${r.desc}</span></button>`).join('')
       : `<div class="pk on"><b>${RULES[rulesOf(view)].name}</b><span class="small muted">${RULES[rulesOf(view)].desc}</span></div>`}</div>
@@ -466,12 +562,11 @@ function lobbyScreen() {
       <p class="tnote muted small">Без таймера ход заканчивает сам игрок кнопкой «Я закончил», а обсуждение — ведущий.</p>
       <label class="row"><input type="checkbox" id="roe" ${view.settings.revealOnExile ? 'checked' : ''}> Раскрывать карты изгнанного</label>
       <label class="row"><input type="checkbox" id="hp" ${view.hostPlays ? 'checked' : ''}> Ведущий тоже играет</label>
-      <button class="btn ghost" data-act="saveSettings">Сохранить</button>
-      <button class="btn" data-act="start" ${n < MIN_PLAYERS ? 'disabled' : ''}>Начать игру</button>
-      <p class="muted small">Рекомендуется 4–16 игроков. В 1-м раунде знакомимся, голосования нет.</p>
+      <p class="muted small">Изменения сохраняются сразу. Рекомендуется 4–16 игроков, в 1-м раунде знакомимся — голосования нет.</p>
       ${n >= MIN_PLAYERS ? scheduleTable(n) : ''}
-    </div>` : `<div class="sys">Ждём, пока ведущий начнёт игру…</div><div class="cap">Как пройдёт игра</div><div class="group">${HOWTO}</div>`}
-  </main>`;
+    </div>` : `<div class="wait"><i class="spin"></i><b>Ждём, пока ведущий начнёт игру</b></div><div class="cap">Как пройдёт игра</div><div class="group">${HOWTO}</div>`}
+  </main>
+  ${h ? `<div class="cta" data-in="up"><button class="btn" data-act="start" ${short > 0 ? 'disabled' : ''}>${short > 0 ? `Нужен ещё ${short} ${short === 1 ? 'игрок' : 'игрока'}` : `▶ Начать игру · ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'игрок' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'игрока' : 'игроков'}`}</button></div>` : ''}`;
 }
 
 // изгнания по раундам для текущего числа игроков
@@ -486,12 +581,12 @@ function stageLine() {
   const v = view;
   if (v.phase === 'final') return `<div class="stage final">Игра окончена</div>`;
   const sp = v.order[v.speaker] && P(v.order[v.speaker]);
-  const t = v.timerEnd ? ` <span id="timer">${timerTxt()}</span>` : '';
+  const t = v.timerEnd ? ` <span id="timer" class="${timerCls()}">${timerTxt()}</span>` : '';
   switch (v.stage) {
     case 'reveal': return `<div class="stage">Говорит: <b>${esc(sp?.name)}</b>${sp?.id === v.me ? ' (вы)' : ''}${t}</div>`;
     case 'justify': return `<div class="stage warn">Оправдывается: <b>${esc(sp?.name)}</b>${t}</div>`;
     case 'discuss': return `<div class="stage">Общее обсуждение${t}</div>`;
-    case 'vote': return `<div class="stage warn">${v.vote.isRevote ? 'Переголосование' : 'Кого не берём?'} <b>${v.vote.voted.length} из ${v.aliveCount}</b> <span class="muted small">проголосовали</span></div>`;
+    case 'vote': return `<div class="stage warn">${v.vote.isRevote ? 'Переголосование' : 'Кого не берём?'} <b data-pulse="${v.vote.voted.length}">${v.vote.voted.length} из ${v.aliveCount}</b> <span class="muted small">проголосовали</span></div>`;
     case 'hostpick': return `<div class="stage warn">Ничья — решает ведущий</div>`;
     case 'roundEnd': return `<div class="stage">Раунд ${v.round} завершён</div>`;
   }
@@ -509,16 +604,16 @@ const whoOut = rp => rp.survivors ? `<p class="small">${rp.survivors.length ? `�
 
 function finalPanel() {
   const v = view, h = isHost(), surv = players().filter(p => p.alive), out = players().filter(p => !p.alive), rp = v.report;
-  const card = p => `<li>${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
+  const card = p => `<li data-k="${p.id}">${ava(p.name, p.id)}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${p.id === v.me ? '<span class="tag you">вы</span>' : ''}</div>
     <div class="cs">${esc(p.cards.prof || '')}${hint('prof', p.cards.prof)}</div>
     <ul class="cl">${CATS.filter(c => c.key !== 'prof').map(c => `<li class="on c-${c.key}"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key] ?? '—')}${hint(c.key, p.cards[c.key])}</span></li>`).join('')}</ul></div></li>`;
   const ico = { true: '✅', false: '❌', null: '⚠️' };
-  const evCard = e => `<div class="card ev ${e.res || ''}">${e.when ? `<div class="ev-w">${esc(e.when)}</div>` : ''}<div class="ev-h"><b>${esc(e.title)}</b>${e.force ? `<span class="muted small">${esc(e.force)}</span>` : ''}</div>
+  const evCard = (e, i) => `<div class="card ev ${e.res || ''}" data-k="ev${i}" data-in="up">${e.when ? `<div class="ev-w">${esc(e.when)}</div>` : ''}<div class="ev-h"><b>${esc(e.title)}</b>${e.force ? `<span class="muted small">${esc(e.force)}</span>` : ''}</div>
       <p class="${e.res === 'neutral' ? '' : 'small'}">${esc(e.text)}</p>${e.result ? `<p class="ev-r">${EV_ICO[e.res] || ''} ${esc(e.result)}</p>` : ''}${evMeta(e)}</div>`;
   const events = rp?.total != null ? `<div class="cap">Летопись убежища</div><button class="btn ghost" data-act="narrOn">🎙 Режим рассказчика${h ? '' : ' (крупно)'}</button>${rp.events.map(evCard).join('')}
     ${rp.pending ? (h ? `<button class="btn" data-act="nextEvent">${nextLabel(rp)}</button><button class="btn ghost" data-act="allEvents">Показать всё сразу</button>`
       : `<p class="small muted center">Ведущий открывает летопись: ${rp.events.length} из ${rp.total}</p>`) : ''}` : '';
-  const report = rp && !rp.pending ? `<div class="card hl verdict-card ${survivedOf(rp) ? 'ok' : 'bad'}">${verdictHead(rp)}
+  const report = rp && !rp.pending ? `<div class="card hl verdict-card ${survivedOf(rp) ? 'ok' : 'bad'}" data-in="pop">${verdictHead(rp)}
         <small>расчёт по картам выживших и бункера${rp.years ? ` · ${esc(v.catastrophe?.stay || '')} под землёй` : ''}</small></div>
       ${rp.epilogue ? `<p class="epi">${esc(rp.epilogue)}</p>` : ''}${whoOut(rp)}
       <button class="btn" data-act="share">📤 Поделиться итогом</button>
@@ -534,7 +629,7 @@ function finalPanel() {
 }
 
 // ---------- режим рассказчика: одна карточка крупно, у ведущего — автопоказ ----------
-let narr = false, narrAuto = true, narrKey = '', narrAt = 0, narrDur = 0;
+let narr = false, narrAuto = true, narrKey = '', narrAt = 0, narrDur = 0, barKey = '', barEl = 0;
 const narrTime = text => Math.max(7000, Math.min(20000, 4000 + String(text || '').length * 55));
 function narratorScreen() {
   const v = view, rp = v.report, h = isHost(), last = rp.events[rp.events.length - 1];
@@ -547,13 +642,14 @@ function narratorScreen() {
       <h2>${esc(v.bunker?.origin?.title || 'Убежище')}</h2><p>${esc(v.bunker?.origin?.text || '')}</p><p class="muted">Люк закрывается. Начинается летопись.</p>`;
   else body = `<div class="narr-w">${esc(last.when || '')}</div><h2>${esc(last.title)}</h2>${last.force ? `<div class="muted">${esc(last.force)}</div>` : ''}
       <p>${esc(last.text)}</p>${last.result ? `<p class="ev-r">${EV_ICO[last.res] || ''} ${esc(last.result)}</p>` : ''}${evMeta(last)}`;
-  const run = h && narrAuto && rp.pending, el = Date.now() - narrAt;
+  const run = h && narrAuto && rp.pending, bk = `${narrKey}-${narrAt}-${run}`;
+  if (bk !== barKey) { barKey = bk; barEl = Math.min(Date.now() - narrAt, narrDur); } // полоса живёт своим CSS-таймером, пока ключ тот же
   const bar = !h ? `<p class="small muted center">${rp.pending ? 'Ведущий читает летопись' : 'Конец летописи'}</p>`
-    : rp.pending ? `<div class="narr-prog"><i style="animation-duration:${narrDur}ms;animation-delay:-${Math.min(el, narrDur)}ms;animation-play-state:${run ? 'running' : 'paused'}"></i></div>
+    : rp.pending ? `<div class="narr-prog"><i data-k="${bk}" style="animation-duration:${narrDur}ms;animation-delay:-${barEl}ms;animation-play-state:${run ? 'running' : 'paused'}"></i></div>
       <div class="row2"><button class="btn ghost" data-act="narrAuto">${narrAuto ? '⏸ Пауза' : '▶ Автопоказ'}</button><button class="btn" data-act="nextEvent">${nextLabel(rp)}</button></div>`
     : `<div class="row2"><button class="btn ghost" data-act="narrOff">Закрыть</button><button class="btn" data-act="share">📤 Поделиться</button></div>`;
-  return `<div class="narr ${rp.pending ? '' : survivedOf(rp) ? 'ok' : 'bad'}"><div class="narr-top"><span class="small muted">📖 Летопись · ${Math.min(rp.events.length, rp.total)} из ${rp.total}</span><button class="x" data-act="narrOff" aria-label="Закрыть">✕</button></div>
-    <div class="narr-body${fresh ? ' in' : ''}">${body}</div><div class="narr-bar">${bar}</div></div>`;
+  return `<div class="narr ${rp.pending ? '' : survivedOf(rp) ? 'ok' : 'bad'}" data-in="fade"><div class="narr-top"><span class="small muted">📖 Летопись · ${Math.min(rp.events.length, rp.total)} из ${rp.total}</span><button class="x" data-act="narrOff" aria-label="Закрыть">✕</button></div>
+    <div class="narr-body" data-k="n-${narrKey}" data-in="up">${body}</div><div class="narr-bar">${bar}</div></div>`;
 }
 // автопоказ: следующая карточка, когда вышло время на чтение
 setInterval(() => {
@@ -635,83 +731,102 @@ function roundPlan() {
   const v = view;
   if (!v.schedule) return '';
   const fin = v.phase === 'final';
-  const dots = v.schedule.map((k, i) => `<span class="rd ${fin || i + 1 < v.round ? 'past' : i + 1 === v.round ? 'cur' : ''}"><b>Раунд ${i + 1}</b><small>${k ? `изгнать ${k}` : 'без изгнания'}</small></span>`).join('');
+  const dots = v.schedule.map((k, i) => `<span class="rd ${fin || i + 1 < v.round ? 'past' : i + 1 === v.round ? 'cur' : ''}"><b><span class="w">Раунд </span>${i + 1}</b><small>${k ? `изгнать ${k}` : 'без изгнания'}</small></span>`).join('');
   return `<div class="rds" data-tab="bunker" title="План раундов — подробнее во вкладке «Убежище»">${dots}</div>`;
 }
 
 function voteRows(ids, act, sel) {
   return `<ul class="chats pick">${ids.map(id => { const p = P(id); const prof = p.cards.prof != null && p.revealed.prof ? p.cards.prof : 'профессия скрыта';
     const n = view.vote?.votes ? Object.values(view.vote.votes).filter(x => x === id).length : null;
-    return `<li class="${sel === id ? 'sel' : ''}" data-act="${act}" data-id="${id}">${ava(p.name, p.id, 'sm')}<div class="ci"><div class="cn"><b>${esc(p.name)}</b></div><div class="cs">${esc(prof)}</div></div>
-      ${n ? `<span class="cnt">${n}</span>` : ''}<span class="radio"></span></li>`; }).join('')}</ul>`;
+    return `<li class="${sel === id ? 'sel' : ''}" data-k="${id}" data-act="${act}" data-id="${id}">${ava(p.name, p.id, 'sm')}<div class="ci"><div class="cn"><b>${esc(p.name)}</b></div><div class="cs">${esc(prof)}</div></div>
+      ${n ? `<span class="cnt" data-pulse="${n}">${n}</span>` : ''}<span class="radio"></span></li>`; }).join('')}</ul>`;
 }
 
 function spCard(p) {
   if (!p) return '';
   const on = CATS.filter(c => p.revealed[c.key]), n = CATS.length - on.length;
-  return `<ul class="cl">${on.map(c => `<li class="on c-${c.key}"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key])}${hint(c.key, p.cards[c.key])}</span></li>`).join('') || '<li><span class="muted">Пока ничего не раскрыто</span></li>'}</ul>
+  return `<ul class="cl">${on.map(c => `<li class="on c-${c.key}" data-k="${c.key}" data-in="flip"><span class="k">${c.name}</span><span class="v">${esc(p.cards[c.key])}${hint(c.key, p.cards[c.key])}</span></li>`).join('') || '<li><span class="muted">Пока ничего не раскрыто</span></li>'}</ul>
     ${p.specials.filter(s => !s.hidden && s.used).map(s => `<div class="small">⚡ ${esc(s.title)}</div>`).join('')}${n ? `<div class="small muted">Скрыто карт: ${n}</div>` : ''}`;
 }
 
-function actionPanel() {
+const homeTab = () => me()?.spectator ? 'players' : 'me';
+// что требуется от игрока прямо сейчас — для плашки на остальных вкладках
+function needOf() {
+  const v = view, m = me();
+  if (v.phase === 'final') return { ico: '🏁', t: 'Игра окончена — смотрите итоги' };
+  if (v.phase !== 'game') return null;
+  if ((v.stage === 'reveal' || v.stage === 'justify') && v.order[v.speaker] === v.me) return { ico: '🎤', t: v.stage === 'justify' ? 'Ваше слово в оправдание' : 'Ваш ход — раскройте карты' };
+  if (v.stage === 'vote' && m && !m.spectator && m.alive && !m.flags.blocked && !v.vote.myVote) return { ico: '🗳', t: 'Голосование — выберите, кого не берём' };
+  if (v.stage === 'hostpick' && isHost()) return { ico: '⚖️', t: 'Ничья — решите, кого изгнать' };
+  return null;
+}
+
+// карточка «что делать сейчас»: новая на каждый этап и говорящего
+function guideCard() {
   const v = view, m = me(), h = isHost();
-  const out = [];
-  if (v.phase === 'final') return finalPanel();
   const sp = v.order[v.speaker] && P(v.order[v.speaker]);
   const myTurn = (v.stage === 'reveal' || v.stage === 'justify') && sp?.id === v.me;
   const k = Math.max(0, v.kicksLeft), kr = kicksIn(v.round);
   const playing = m && !m.spectator && m.alive;
-  let g = '';
-  if (v.stage === 'reveal') {
-    if (myTurn) {
-      const first = v.round === 1 && !m.revealed.prof, need = turnQuota(v, m), done = v.turnReveals >= need;
+  const card = (hl, title, body) => `<div class="card guide${hl ? ' hl' : ''}" data-k="g-${v.round}-${v.stage}-${v.speaker}-${v.vote?.isRevote ? 1 : 0}" data-in="up"><div class="gt">${title}</div>${body}</div>`;
+  switch (v.stage) {
+    case 'reveal': {
+      if (!myTurn) {
+        const pos = v.order.indexOf(v.me) - v.speaker;
+        return card(false, `Говорит ${esc(sp?.name)}`, `${spCard(sp)}${playing && pos > 0 ? `<p class="small">Ваш ход ${pos === 1 ? '<b>следующий</b>' : `через ${pos}`}.</p>` : ''}
+          <p class="small muted">Дальше: обсуждение${kr ? `, потом голосование — изгоняем ${nKick(kr)}` : ', в этом раунде никого не изгоняем'}.</p>`);
+      }
+      const first = v.round === 1 && !m.revealed.prof, need = turnQuota(v, m), done = v.turnReveals >= need, left = need - v.turnReveals;
       const hidden = done ? [] : CATS.filter(c => !m.revealed[c.key] && (!first || c.key === 'prof'));
-      g = `<div class="card hl guide"><div class="gt">Ваш ход</div>
-        <ol class="steps"><li class="${done ? 'done' : ''}">Раскройте ${need === 1 ? '1 карту' : `${need} карты`} (${Math.min(v.turnReveals, need)}/${need})${first ? ' — первой <b>профессию</b>' : ''}:</li></ol>
-        <div class="chips">${hidden.map(c => `<button class="chip c-${c.key}" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</button>`).join('') || `<span class="muted small">${done ? 'Готово' : 'Всё раскрыто'}</span>`}</div>
+      return card(true, '🎤 Ваш ход', `<ol class="steps"><li class="${done ? 'done' : ''}">Раскройте ${need === 1 ? '1 карту' : `${need} карты`}${first ? ' — первой <b>профессию</b>' : ''} <span class="prog" data-pulse="${v.turnReveals}">${Math.min(v.turnReveals, need)}/${need}</span></li></ol>
+        <div class="chips">${hidden.map(c => `<button class="chip c-${c.key}" data-k="${c.key}" data-act="reveal" data-cat="${c.key}"><small>${c.name}</small>${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</button>`).join('') || `<span class="muted small">${done ? '✓ Готово' : 'Всё раскрыто'}</span>`}</div>
         <ol class="steps" start="2"><li>Расскажите, чем вы полезны в убежище.</li><li>Нажмите «Я закончил».</li></ol>
-        <button class="btn" data-act="endTurn" ${done ? '' : 'disabled'}>Я закончил</button></div>`;
-    } else {
-      const pos = v.order.indexOf(v.me) - v.speaker;
-      g = `<div class="card guide"><div class="gt">Говорит ${esc(sp?.name)}</div>
-        ${spCard(sp)}<p class="small">${playing && pos > 0 ? ` Ваш ход ${pos === 1 ? '<b>следующий</b>' : `через ${pos}`}.` : ''}</p>
-        <p class="small muted">Дальше: обсуждение${kr ? `, потом голосование — изгоняем ${nKick(kr)}` : ', в этом раунде никого не изгоняем'}.</p></div>`;
+        <button class="btn" data-act="endTurn" ${done ? '' : 'disabled'}>${done ? 'Я закончил' : `Сначала раскройте ${left === 1 ? 'ещё 1 карту' : `ещё ${left} карты`}`}</button>`);
     }
-  } else if (v.stage === 'justify') {
-    g = myTurn ? `<div class="card hl guide"><div class="gt">Ничья — ваше слово в оправдание</div><p class="small">Убедите остальных оставить вас. Потом будет переголосование.</p><button class="btn" data-act="endTurn">Я закончил</button></div>`
-      : `<div class="card guide"><div class="gt">Ничья: оправдывается ${esc(sp?.name)}</div>${spCard(sp)}<p class="small">После оправданий — переголосование между: ${v.vote.candidates.map(id => esc(P(id).name)).join(', ')}.</p></div>`;
-  } else if (v.stage === 'discuss') {
-    g = `<div class="card guide"><div class="gt">Обсуждение</div><p class="small">${k ? `Решите, кого не брать: в этом раунде изгоняем <b>${nKick(k)}</b>. ${h ? 'Когда будете готовы — нажмите «Начать голосование».' : 'Ведущий запустит голосование.'}` : `В этом раунде никого не изгоняем. ${h ? 'Нажмите «Следующий раунд».' : 'Ведущий начнёт следующий раунд.'}`}</p></div>`;
-  } else if (v.stage === 'vote') {
-    if (playing && m.flags.blocked) g = `<div class="card guide"><div class="gt">Голосование</div><p class="small">Вы лишены голоса в этом раунде.</p></div>`;
-    else if (playing) g = `<div class="card hl guide"><div class="gt">Нажмите на того, кого не берём</div>
-      <p class="small muted">${m.flags.double ? 'Ваш голос считается за два. ' : ''}Голос можно поменять, пока голосуют остальные.</p>
-      ${voteRows(v.vote.candidates.filter(id => id !== v.me), 'vote', v.vote.myVote)}</div>`;
-    else g = `<div class="card guide"><div class="gt">Голосование</div><p class="small">Проголосовали: ${v.vote.voted.length}. Итог подведётся, когда проголосуют все.</p></div>`;
-  } else if (v.stage === 'hostpick') {
-    g = `<div class="card guide"><div class="gt">Снова ничья</div><p class="small">${h ? 'Решите сами, кого изгнать:' : 'Ведущий решает, кого изгнать.'}</p>
-      ${h ? `${voteRows(v.vote.candidates, 'hostPick', null)}<button class="btn ghost" data-act="hostPick" data-id="">Никого не изгонять</button>` : ''}</div>`;
-  } else if (v.stage === 'roundEnd') {
-    g = `<div class="card guide"><div class="gt">Раунд ${v.round} завершён</div><p class="small">${h ? 'Нажмите «Следующий раунд».' : 'Ведущий начнёт следующий раунд.'}</p></div>`;
+    case 'justify':
+      return myTurn ? card(true, '🎤 Ничья — ваше слово в оправдание', `<p class="small">Убедите остальных оставить вас. Потом будет переголосование.</p><button class="btn" data-act="endTurn">Я закончил</button>`)
+        : card(false, `Ничья: оправдывается ${esc(sp?.name)}`, `${spCard(sp)}<p class="small">После оправданий — переголосование между: ${v.vote.candidates.map(id => esc(P(id).name)).join(', ')}.</p>`);
+    case 'discuss':
+      return card(false, '💬 Обсуждение', `<p class="small">${k ? `Решите, кого не брать: в этом раунде изгоняем <b>${nKick(k)}</b>. ${h ? 'Когда будете готовы — нажмите «Начать голосование».' : 'Ведущий запустит голосование.'}` : `В этом раунде никого не изгоняем. ${h ? 'Нажмите «Следующий раунд».' : 'Ведущий начнёт следующий раунд.'}`}</p>`);
+    case 'vote':
+      if (playing && m.flags.blocked) return card(false, '🗳 Голосование', '<p class="small">Вы лишены голоса в этом раунде.</p>');
+      if (playing) return card(true, v.vote.myVote ? '🗳 Голос принят' : '🗳 Кого не берём?', `<p class="small muted">${m.flags.double ? 'Ваш голос считается за два. ' : ''}${v.vote.myVote ? 'Можно передумать, пока голосуют остальные.' : 'Нажмите на игрока. Голос можно поменять, пока голосуют остальные.'}</p>
+        ${voteRows(v.vote.candidates.filter(id => id !== v.me), 'vote', v.vote.myVote)}`);
+      return card(false, '🗳 Голосование', `<p class="small">Проголосовали: ${v.vote.voted.length}. Итог подведётся, когда проголосуют все.</p>`);
+    case 'hostpick':
+      return card(h, '⚖️ Снова ничья', `<p class="small">${h ? 'Решите сами, кого изгнать:' : 'Ведущий решает, кого изгнать.'}</p>
+        ${h ? `${voteRows(v.vote.candidates, 'hostPick', null)}<button class="btn ghost" data-act="hostPick" data-id="">Никого не изгонять</button>` : ''}`);
+    case 'roundEnd':
+      return card(false, `Раунд ${v.round} завершён`, `<p class="small">${h ? 'Нажмите «Следующий раунд».' : 'Ведущий начнёт следующий раунд.'}</p>`);
   }
-  out.push(g);
-  if (v.lastResult && ['discuss', 'roundEnd', 'justify', 'hostpick'].includes(v.stage)) {
-    const r = v.lastResult;
-    out.push(`<div class="card small"><b>Последнее голосование:</b> ${Object.entries(r.tally).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${esc(P(id)?.name)} — ${n}`).join(', ') || 'нет голосов'}
-      <details><summary>Кто за кого</summary>${Object.entries(r.votes).map(([a, b]) => `${esc(P(a)?.name)} → ${esc(P(b)?.name)}`).join('<br>')}</details></div>`);
+  return '';
+}
+
+// итог последнего голосования — полосками
+function resultCard() {
+  const v = view, r = v.lastResult;
+  if (!r || !['discuss', 'roundEnd', 'justify', 'hostpick'].includes(v.stage)) return '';
+  const rows = Object.entries(r.tally).sort((a, b) => b[1] - a[1]), max = Math.max(1, ...rows.map(x => x[1]));
+  const votes = Object.entries(r.votes || {});
+  return `<div class="card tally" data-in="up"><div class="gt">Последнее голосование</div>
+    ${rows.map(([id, n]) => `<div class="trow">${ava(P(id)?.name, id, 'xs')}<span class="tn">${esc(P(id)?.name)}</span><span class="tb"><i style="width:${Math.round(n / max * 100)}%"></i></span><b>${n}</b></div>`).join('') || '<p class="small muted">Голосов не было</p>'}
+    ${votes.length ? `<details><summary>Кто за кого</summary><div class="small">${votes.map(([a, b]) => `${esc(P(a)?.name)} → ${esc(P(b)?.name)}`).join('<br>')}</div></details>` : ''}</div>`;
+}
+
+// главные кнопки ведущего по ходу раунда
+function hostFlow() {
+  const v = view;
+  if (!isHost() || v.phase !== 'game') return '';
+  const main = [], aux = [];
+  if (v.stage === 'discuss' || v.stage === 'roundEnd') {
+    if (v.kicksLeft > 0) main.push(`<button class="btn go-vote" data-act="startVote">🗳 Начать голосование</button>`);
+    if (v.kicksLeft <= 0 || v.stage === 'roundEnd') main.push(`<button class="btn go-ok" data-act="nextRound">${v.round >= v.totalRounds ? '🏁 Завершить игру' : '▶ Следующий раунд'}</button>`);
   }
-  if (h) {
-    const b = [];
-    if (v.stage === 'discuss' || v.stage === 'roundEnd') {
-      if (v.kicksLeft > 0) b.push(`<button class="btn go-vote" data-act="startVote">🗳 Начать голосование</button>`);
-      if (v.kicksLeft <= 0 || v.stage === 'roundEnd') b.push(`<button class="btn go-ok" data-act="nextRound">${v.round >= v.totalRounds ? '🏁 Завершить игру' : '▶ Следующий раунд'}</button>`);
-    }
-    if (v.stage === 'vote') b.push(`<button class="btn ghost" data-act="closeVote">Подвести итог сейчас</button>`);
-    if (v.stage === 'reveal' || v.stage === 'justify') b.push(`<button class="btn ghost" data-act="skipSpeaker">Передать ход следующему</button>`);
-    if (v.stage === 'reveal') b.push(`<button class="btn ghost" data-act="toDiscuss">Сразу к обсуждению</button>`);
-    if (b.length) out.push(`<div class="card host"><div class="muted small">Управление ведущего</div>${b.join('')}</div>`);
-  }
-  return out.join('');
+  if (v.stage === 'vote') aux.push(`<button class="btn sm ghost" data-act="closeVote">Подвести итог сейчас</button>`);
+  if (v.stage === 'reveal' || v.stage === 'justify') aux.push(`<button class="btn sm ghost" data-act="skipSpeaker">⏭ Передать ход</button>`);
+  if (v.stage === 'reveal') aux.push(`<button class="btn sm ghost" data-act="toDiscuss">💬 К обсуждению</button>`);
+  if (!main.length && !aux.length) return '';
+  return `<div class="card host" data-k="hf-${v.stage}" data-in="up"><div class="hh">🎛 Ведущему</div>${main.join('')}${aux.length ? `<div class="aux">${aux.join('')}</div>` : ''}</div>`;
 }
 
 function gameScreen() {
@@ -720,35 +835,41 @@ function gameScreen() {
   const tabs = [['me', 'Я'], ['players', 'Игроки'], ['bunker', 'Убежище'], ['log', 'Журнал']];
   if (isHost()) tabs.push(['host', 'Ведущий']);
   if (me().spectator && tab === 'me') tab = 'players';
+  if (tab === 'host' && !isHost()) tab = homeTab();
+  const home = homeTab(), need = needOf();
+  const top = tab === home ? (v.phase === 'final' ? finalPanel() : guideCard() + resultCard() + hostFlow()) : tab === 'host' ? hostFlow() : '';
   const body = { me: meTab, players: playersTab, bunker: bunkerTab, log: logTab, host: hostTab }[tab]?.() ?? '';
   const lastT = v.log.length ? v.log[v.log.length - 1].t : 0;
   if (tab === 'log') chatSeen = Math.max(chatSeen, lastT);
   const unread = v.log.filter(l => l.from && l.from !== v.me && l.t > chatSeen).length;
   const fi = { reveal: 0, justify: 2, discuss: 1, vote: 2, hostpick: 2, roundEnd: 3 }[v.stage] ?? -1;
   const flow = v.phase === 'game' ? `<div class="flow">${['Речи', 'Обсуждение', kicksIn(v.round) ? 'Голосование' : 'Без голосования'].map((x, i) => `<span class="${i < fi ? 'done' : i === fi ? 'on' : ''}${i === 2 && !kicksIn(v.round) ? ' skip' : ''}">${x}</span>`).join('')}</div>` : '';
-  return `<div class="pin"><div class="pin-in">${stageLine()}${flow}
-      <div class="pfoot">${roundPlan()}<div class="nums"><span><b>${v.aliveCount}</b>в игре</span><span><b>${v.capacity}</b>мест</span>
-      ${v.phase === 'game' ? `<span class="${v.kicksLeft > 0 ? 'hot' : ''}"><b>${Math.max(0, v.kicksLeft)}</b>изгнать</span>` : ''}</div></div>
-    </div></div>
-    <main class="${tab === 'log' ? 'chat' : ''}">${actionPanel()}${body}</main>${narr && v.phase === 'final' && v.report ? narratorScreen() : ''}
-    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge">${unread > 9 ? '9+' : unread}</i>` : ''}</button>`).join('')}</nav>`;
+  const kl = Math.max(0, v.kicksLeft);
+  return `<div class="pin" data-in="down"><div class="pin-in">${stageLine()}${flow}
+      <div class="pfoot">${roundPlan()}<div class="nums"><span><b data-pulse="${v.aliveCount}">${v.aliveCount}</b>в игре</span><span><b data-pulse="${v.capacity}">${v.capacity}</b>мест</span>
+      ${v.phase === 'game' ? `<span class="${kl ? 'hot' : ''}"><b data-pulse="${kl}">${kl}</b>изгнать</span>` : ''}</div></div>
+    </div>${need && tab !== home ? `<button class="nudge" data-tab="${home}" data-in="down"><span class="ni">${need.ico}</span><b>${need.t}</b><span class="go">Перейти</span></button>` : ''}</div>
+    <main class="${tab === 'log' ? 'chat' : ''}" data-k="t-${tab}" data-in="up">${top}${body}</main>${narr && v.phase === 'final' && v.report ? narratorScreen() : ''}
+    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge" data-pulse="${unread}">${unread > 9 ? '9+' : unread}</i>` : ''}${k === home && need && tab !== home ? '<i class="badge dot" data-in="pop"></i>' : ''}</button>`).join('')}</nav>`;
 }
 
 function meTab() {
   const m = me(), v = view;
   const turn = m.alive && v.phase === 'game' && v.stage === 'reveal' && v.order[v.speaker] === v.me && v.turnReveals < turnQuota(v, m);
   const can = k => turn && (v.round !== 1 || m.revealed.prof || k === 'prof');
-  const status = !m.alive ?'<div class="sys">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
-  const fl = [m.flags.immune && 'защищены от голосов', m.flags.double && 'двойной голос', m.flags.blocked && 'без голоса'].filter(Boolean);
-  return `${status}${fl.length ? `<div class="card small">В этом раунде: ${fl.join(', ')}</div>` : ''}
-    <div class="cap">Ваши карты</div>
+  const status = !m.alive ? '<div class="sys" data-in="pop">Вы изгнаны. Можно наблюдать и обсуждать.</div>' : '';
+  const fl = [m.flags.immune && '🛡 защищены от голосов', m.flags.double && '✌️ двойной голос', m.flags.blocked && '🚫 без голоса'].filter(Boolean);
+  const opened = CATS.filter(c => m.revealed[c.key]).length;
+  return `${status}${fl.length ? `<div class="card small flags" data-in="pop">В этом раунде: ${fl.join(', ')}</div>` : ''}
+    <div class="cap">Ваши карты <span class="cnum">открыто ${opened} из ${CATS.length}</span></div>
     <p class="muted small intro">Карты видите только вы. В свой ход раскрываете их — тогда их увидят все.</p>
-    <ul class="cards group">${CATS.map(c => `<li class="c-${c.key} ${m.revealed[c.key] ? 'open' : ''}">
+    <ul class="cards group">${CATS.map(c => `<li class="c-${c.key} ${m.revealed[c.key] ? 'open' : ''}" data-pulse="${m.revealed[c.key] ? 1 : 0}" data-fx="flip">
       <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</div>
-      ${m.revealed[c.key] ? '<span class="tag">раскрыто</span>' : (can(c.key) ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}">Раскрыть</button>` : '<span class="tag dim">скрыто</span>')}
+      ${m.revealed[c.key] ? '<span class="tag ok">👁 открыта</span>' : (can(c.key) ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}" data-in="pop">Раскрыть</button>` : '<span class="tag dim">🔒 скрыта</span>')}
     </li>`).join('')}</ul>
     <div class="cap">Спецусловия</div>
-    ${m.specials.map(s => `<div class="card special ${s.used ? 'used' : ''}"><b>${esc(s.title)}</b><p>${esc(s.text)}</p>
+    <p class="muted small intro">Козыри на один раз. Остальные узнают о них, когда вы примените.</p>
+    ${m.specials.map(s => `<div class="card special ${s.used ? 'used' : ''}" data-pulse="${s.used ? 1 : 0}"><b>⚡ ${esc(s.title)}</b><p>${esc(s.text)}</p>
       ${s.used ? '<span class="tag">использовано</span>' : s.onExile ? '<span class="tag">сработает при изгнании</span>' : (m.alive && view.phase === 'game' ? `<button class="btn sm" data-act="special" data-i="${s.i}">Использовать</button>` : '')}</div>`).join('')}`;
 }
 
@@ -760,91 +881,92 @@ function playersTab() {
     <ul class="chats group">${ps.map(p => {
     const n = CATS.filter(c => p.revealed[c.key]).length, open = openPl.has(p.id);
     const prof = p.revealed.prof ? p.cards.prof : null;
-    return `<li class="${p.alive ? '' : 'dead'} pli">${ava(p.name, p.id)}<div class="ci">
+    return `<li class="${p.alive ? '' : 'dead'} pli${open ? ' open' : ''}" data-k="${p.id}">${ava(p.name, p.id, p.alive && p.online ? 'live' : '')}<div class="ci">
     <div class="cn" data-act="plToggle" data-id="${p.id}"><b>${esc(p.name)}</b>${tags(p)}
-      ${p.flags.immune ? '<span class="tag">защищён</span>' : ''}${p.flags.blocked ? '<span class="tag">без голоса</span>' : ''}
-      ${view.vote && view.vote.voted.includes(p.id) ? '<span class="tick">✓ голос</span>' : ''}<span class="r muted">${open ? '▲' : '▼'}</span></div>
-    <div class="cs ${p.alive && p.online ? 'on' : ''}" data-act="plToggle" data-id="${p.id}">${!p.alive ? '<span class="bad">изгнан</span> · ' : !p.online ? '<span class="muted">не в сети</span> · ' : ''}${prof ? esc(prof) + ' · ' : ''}открыто ${n} из ${CATS.length}</div>
+      ${p.flags.immune ? '<span class="tag">🛡 защищён</span>' : ''}${p.flags.blocked ? '<span class="tag">🚫 без голоса</span>' : ''}
+      ${view.vote && view.vote.voted.includes(p.id) ? '<span class="tick" data-in="pop">✓ голос</span>' : ''}<span class="chev r" aria-hidden="true"></span></div>
+    <div class="cs ${p.alive && p.online ? 'on' : ''}" data-act="plToggle" data-id="${p.id}">${!p.alive ? '<span class="bad">изгнан</span> · ' : !p.online ? '<span class="muted">не в сети</span> · ' : ''}${prof ? esc(prof) + ' · ' : ''}открыто <span data-pulse="${n}">${n}</span> из ${CATS.length}</div>
     <div class="bar8">${CATS.map(c => `<i class="c-${c.key} ${p.revealed[c.key] ? 'on' : ''}" title="${c.name}"></i>`).join('')}</div>
-    ${open ? `<ul class="cl">${CATS.map(c => `<li class="c-${c.key} ${p.revealed[c.key] ? 'on' : ''}"><span class="k">${c.name}</span><span class="v">${p.revealed[c.key] ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : p.cards[c.key] != null ? `${esc(p.cards[c.key])} <span class="muted">(видно только ${p.id === view.me ? 'вам' : 'ведущему'})</span>${hint(c.key, p.cards[c.key])}` : '<span class="muted">🔒 скрыто</span>'}</span></li>`).join('')}</ul>
+    ${open ? `<div class="more" data-in="down"><ul class="cl">${CATS.map(c => `<li class="c-${c.key} ${p.revealed[c.key] ? 'on' : ''}" data-pulse="${p.revealed[c.key] ? 1 : 0}" data-fx="flip"><span class="k">${c.name}</span><span class="v">${p.revealed[c.key] ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : p.cards[c.key] != null ? `${esc(p.cards[c.key])} <span class="muted">(видно только ${p.id === view.me ? 'вам' : 'ведущему'})</span>${hint(c.key, p.cards[c.key])}` : '<span class="muted">🔒 скрыто</span>'}</span></li>`).join('')}</ul>
       ${p.specials.filter(s => !s.hidden).map(s => `<div class="small ${s.used ? 'muted' : ''}">⚡ ${esc(s.title)}${s.used ? ' (использовано)' : ''}</div>`).join('')}
-      ${isHost() && view.phase === 'game' ? (p.alive ? `<button class="btn sm warn" data-act="exile" data-id="${p.id}">Изгнать вручную</button>` : `<button class="btn sm ghost" data-act="revive" data-id="${p.id}">Вернуть в игру</button>`) : ''}` : ''}
+      ${isHost() && view.phase === 'game' ? (p.alive ? `<button class="btn sm warn" data-act="exile" data-id="${p.id}">Изгнать вручную</button>` : `<button class="btn sm ghost" data-act="revive" data-id="${p.id}">Вернуть в игру</button>`) : ''}</div>` : ''}
   </div></li>`; }).join('')}</ul>`;
 }
 
 function bunkerTab() {
   const v = view, c = v.catastrophe, b = v.bunker;
-  return `<div class="card"><div class="muted small">Как идёт раунд</div>
+  return `<div class="card cat-card"><div class="muted small">☢️ Катастрофа</div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p>
+      <div class="facts"><span><small>Провести в убежище</small><b>${esc(c.stay)}</b></span><span><small>Выжило</small><b>${esc(c.survivors)}</b></span></div></div>
+    <div class="card"><div class="muted small">🏚 Убежище</div>${b.origin ? `<h3>${esc(b.origin.title)}</h3><p>${esc(b.origin.text)}</p>` : ''}
+      <div class="facts"><span><small>Площадь</small><b>${b.area} м²</b></span><span><small>Еды</small><b>${b.months} мес.</b></span><span><small>Мест</small><b data-pulse="${v.capacity}">${v.capacity}</b></span></div>
+      <ul class="list feats">${b.features.map((f, i) => `<li data-k="f${i}" data-in="pop"><span>${esc(f)}${hint('features', f)}</span></li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted locked">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
+    ${v.threat ? `<div class="card"><div class="muted small">⚠️ Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat.text)}</p></div>` : ''}
+    <div class="card"><div class="muted small">📋 Как идёт раунд</div>
       <ol class="steps"><li>По очереди каждый раскрывает ${rulesOf(v) === 'quick' ? '2 карты' : 'карту (в 1-м раунде — 2)'} (в 1-м раунде первой — профессию) и рассказывает о себе. ${v.settings.timerOn !== false ? 'Время вышло — недостающие карты откроются случайно.' : 'Таймера нет — ход заканчивает сам игрок.'}</li>
       <li>Общее обсуждение.</li><li>Голосование: кого не берём. Ничья — оправдания и переголосование, снова ничья — решает ведущий.</li></ol>
-      ${v.schedule ? `<p class="small">Изгоняем по раундам: ${v.schedule.map((k, i) => `${i + 1}-й — ${k}`).join(', ')}. Мест в убежище: ${v.capacity}.</p>` : ''}</div>
-    <div class="card"><div class="muted small">Катастрофа</div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p>
-      <p class="small">Провести в убежище: <b>${esc(c.stay)}</b><br>Выжило: <b>${esc(c.survivors)}</b></p></div>
-    <div class="card"><div class="muted small">Убежище</div>${b.origin ? `<h3>${esc(b.origin.title)}</h3><p class="legend">${esc(b.origin.text)}</p>` : ''}
-      <p>Площадь: <b>${b.area} м²</b> · Еды на <b>${b.months} мес.</b> · Мест: <b>${v.capacity}</b></p>
-      <ul class="list">${b.features.map(f => `<li>${esc(f)}${hint('features', f)}</li>`).join('')}${Array.from({ length: b.total - b.features.length }, () => '<li class="muted">🔒 откроется в следующих раундах</li>').join('')}</ul></div>
-    ${v.threat ? `<div class="card"><div class="muted small">Испытание${v.phase === 'final' ? '' : ' (видно только ведущему)'}</div><p>${esc(v.threat.text)}</p></div>` : ''}`;
+      ${v.schedule ? `<p class="small">Изгоняем по раундам: ${v.schedule.map((k, i) => `${i + 1}-й — ${k}`).join(', ')}. Мест в убежище: ${v.capacity}.</p>` : ''}</div>`;
 }
 
 function logTab() {
   const byName = view.players.slice().sort((a, b) => b.name.length - a.name.length);
   const time = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+  const key = l => `${l.t}-${l.from || ''}-${l.text.length}`;
   return `<div class="feed">${view.log.map(l => {
     if (l.from) {
       const a = view.players.find(x => x.id === l.from) || { id: l.from, name: '?' }, mine = a.id === view.me;
       const big = /^\p{Extended_Pictographic}(️|‍\p{Extended_Pictographic})*$/u.test(l.text) ? ' emo' : '';
-      return `<div class="msg ${mine ? 'out' : 'in'}">${mine ? '' : ava(a.name, a.id, 'sm')}<div class="bub${big}">${mine ? '' : `<div class="who" style="color:${colorOf(a.id)}">${esc(a.name)}</div>`}${esc(l.text)}<span class="tm">${time(l.t)}</span></div></div>`;
+      return `<div class="msg ${mine ? 'out' : 'in'}" data-k="${key(l)}" data-in="${big ? 'pop' : mine ? 'right' : 'left'}">${mine ? '' : ava(a.name, a.id, 'sm')}<div class="bub${big}">${mine ? '' : `<div class="who" style="color:${colorOf(a.id)}">${esc(a.name)}</div>`}${esc(l.text)}<span class="tm">${time(l.t)}</span></div></div>`;
     }
     //реплики игроков («Имя раскрывает…», «Имя применяет…») — пузырями, остальное — системные сообщения
     const p = byName.find(x => l.text.startsWith(x.name + ' ') && /^(раскрывает|применяет) /.test(l.text.slice(x.name.length + 1)));
-    if (!p) return `<div class="sys">${esc(l.text)} <span class="tm">${time(l.t)}</span></div>`;
+    if (!p) return `<div class="sys" data-k="${key(l)}" data-in="pop">${esc(l.text)} <span class="tm">${time(l.t)}</span></div>`;
     const mine = p.id === view.me, t = l.text.slice(p.name.length + 1);
-    return `<div class="msg ${mine ? 'out' : 'in'}">${mine ? '' : ava(p.name, p.id, 'sm')}<div class="bub">${mine ? '' : `<div class="who" style="color:${colorOf(p.id)}">${esc(p.name)}</div>`}${esc(t[0].toUpperCase() + t.slice(1))}<span class="tm">${time(l.t)}</span></div></div>`;
+    return `<div class="msg ${mine ? 'out' : 'in'}" data-k="${key(l)}" data-in="${mine ? 'right' : 'left'}">${mine ? '' : ava(p.name, p.id, 'sm')}<div class="bub">${mine ? '' : `<div class="who" style="color:${colorOf(p.id)}">${esc(p.name)}</div>`}${esc(t[0].toUpperCase() + t.slice(1))}<span class="tm">${time(l.t)}</span></div></div>`;
   }).join('') || '<div class="sys">Пока пусто</div>'}</div>
     <form class="composer" id="chatF" autocomplete="off"><div class="reacts">${REACTS.map(r => `<button type="button" data-act="react" data-v="${r}">${r}</button>`).join('')}</div>
       <div class="row"><input id="chatIn" maxlength="200" placeholder="Сообщение" value="${esc(chatDraft)}" enterkeyhint="send"><button class="btn send" aria-label="Отправить">➤</button></div></form>`;
 }
 
 function hostTab() {
-  const v = view;
-  const g = v.phase === 'game';
-  return `<div class="card host"><h3>Ход игры</h3><div class="grid">
-      ${g ? `<button class="btn ${v.settings.timerOn !== false ? 'go-ok' : 'ghost'}" data-act="timerOn">⏱ Таймер: ${v.settings.timerOn !== false ? 'вкл' : 'выкл'}</button>
-      <button class="btn ghost" data-act="timer" data-s="${v.timerEnd ? 0 : 60}">${v.timerEnd ? 'Остановить отсчёт' : 'Отсчёт 1 мин'}</button>
-      <button class="btn ghost" data-act="startVote">Голосование</button>
-      <button class="btn ghost" data-act="restartVote">Голосовать заново</button>
-      <button class="btn ghost" data-act="openFeature">Открыть карту убежища</button>
-      <button class="btn ghost" data-act="rerollCatastrophe">Другая катастрофа</button>
-      <button class="btn ghost" data-act="schedule" data-d="1">Изгнать +1 в раунде</button>
-      <button class="btn ghost" data-act="schedule" data-d="-1">Изгнать −1 в раунде</button>
-      <button class="btn ghost" data-act="nextRound">Следующий раунд</button>` : ''}
-      <button class="btn ghost" data-act="capacity" data-d="1">Мест +1</button>
-      <button class="btn ghost" data-act="capacity" data-d="-1">Мест −1</button>
-      ${g ? '<button class="btn warn" data-act="finish">Закончить игру</button>' : ''}
-      <button class="btn ghost" data-act="handoff">Передать роль ведущего</button>
-      <button class="btn warn" data-act="lobby">В лобби (новая партия)</button>
-    </div>
-    ${v.hostPlays ? '<p class="muted small">Вы играете, поэтому чужие скрытые карты вам не видны. Заменять их можно вслепую.</p>' : ''}</div>
-    ${players().map(p => `<div class="card pl ${p.alive ? '' : 'dead'}">
-      <div class="plh" data-act="toggleAdmin" data-id="${p.id}">${ava(p.name, p.id, 'sm')}<b>${esc(p.name)}</b> ${p.alive ? '' : '<span class="tag bad">изгнан</span>'} <span class="r muted">${openAdmin === p.id ? '▲' : '▼'}</span></div>
-      ${openAdmin === p.id ? `<ul class="cards">${CATS.map(c => `<li class="${p.revealed[c.key] ? 'open' : ''}"><div class="cat">${c.name}</div>
+  const v = view, g = v.phase === 'game', on = v.settings.timerOn !== false, flowHas = ['discuss', 'roundEnd'].includes(v.stage); // эти кнопки уже есть в «Ведущему»
+  const step = (label, val, act) => `<div class="stepper"><span>${label}</span><button class="btn sm ghost" data-act="${act}" data-d="-1" aria-label="Меньше">−</button><b data-pulse="${val}">${val}</b><button class="btn sm ghost" data-act="${act}" data-d="1" aria-label="Больше">+</button></div>`;
+  return `${g ? `<div class="cap">Раунд ${v.round} из ${v.totalRounds}</div><div class="group">
+      ${step('Изгнать в этом раунде', kicksIn(v.round) ?? 0, 'schedule')}
+      <div class="grid"><button class="btn ${on ? 'go-ok' : 'ghost'}" data-act="timerOn">⏱ Таймер: ${on ? 'вкл' : 'выкл'}</button>
+      <button class="btn ghost" data-act="timer" data-s="${v.timerEnd ? 0 : 60}">${v.timerEnd ? '⏹ Стоп отсчёт' : '⏲ Отсчёт 1 мин'}</button>
+      ${v.stage === 'vote' ? '<button class="btn ghost" data-act="restartVote">↺ Голосовать заново</button>' : flowHas ? '' : '<button class="btn ghost" data-act="startVote">🗳 Голосование</button>'}</div>
+      ${flowHas ? '' : '<button class="btn ghost" data-act="nextRound">⏩ Следующий раунд</button>'}</div>` : ''}
+    <div class="cap">Убежище</div><div class="group">${step('Мест в убежище', v.capacity, 'capacity')}
+      ${g ? `<div class="grid"><button class="btn ghost" data-act="openFeature">🔓 Открыть карту</button><button class="btn ghost" data-act="rerollCatastrophe">🎲 Другая катастрофа</button></div>` : ''}</div>
+    <div class="cap">Партия</div><div class="group">
+      <button class="btn ghost" data-act="handoff">👑 Передать роль ведущего</button>
+      <div class="grid">${g ? '<button class="btn warn" data-act="finish">🏁 Закончить игру</button>' : ''}<button class="btn warn" data-act="lobby">↩ В лобби</button></div>
+      ${v.hostPlays ? '<p class="muted small">Вы играете, поэтому чужие скрытые карты вам не видны. Заменять их можно вслепую.</p>' : ''}</div>
+    <div class="cap">Игроки</div>
+    ${players().map(p => `<div class="card pl ${p.alive ? '' : 'dead'}${openAdmin === p.id ? ' open' : ''}" data-k="a-${p.id}">
+      <div class="plh" data-act="toggleAdmin" data-id="${p.id}">${ava(p.name, p.id, 'sm')}<b>${esc(p.name)}</b> ${p.alive ? '' : '<span class="tag bad">изгнан</span>'} <span class="chev r" aria-hidden="true"></span></div>
+      ${openAdmin === p.id ? `<div class="more" data-in="down"><ul class="cards">${CATS.map(c => `<li class="c-${c.key} ${p.revealed[c.key] ? 'open' : ''}"><div class="cat">${c.name}</div>
           <div class="val">${p.cards[c.key] != null ? esc(p.cards[c.key]) + hint(c.key, p.cards[c.key]) : '<span class="muted">скрыто</span>'}</div>
           <div class="btns"><button class="btn sm ghost" data-act="toggleReveal" data-id="${p.id}" data-cat="${c.key}">${p.revealed[c.key] ? 'Скрыть' : 'Раскрыть'}</button>
           <button class="btn sm ghost" data-act="reroll" data-id="${p.id}" data-cat="${c.key}">Новая</button>
           <button class="btn sm ghost" data-act="setCard" data-id="${p.id}" data-cat="${c.key}">Своя</button></div></li>`).join('')}</ul>
         <div class="grid">${p.alive ? `<button class="btn warn" data-act="exile" data-id="${p.id}">Изгнать</button>` : `<button class="btn ghost" data-act="revive" data-id="${p.id}">Вернуть</button>`}
           <button class="btn ghost" data-act="giveSpecial" data-id="${p.id}">Выдать спецусловие</button>
-          ${p.id !== v.me ? `<button class="btn ghost" data-act="kick" data-id="${p.id}">Удалить из комнаты</button>` : ''}</div>` : ''}
+          ${p.id !== v.me ? `<button class="btn ghost" data-act="kick" data-id="${p.id}">Удалить из комнаты</button>` : ''}</div></div>` : ''}
     </div>`).join('')}`;
 }
 
 // ---------- обработчики ----------
 document.addEventListener('input', e => { if (e.target.id === 'chatIn') chatDraft = e.target.value; });
+// настройки лобби сохраняются сразу
+const saveSettings = () => dispatch({ type: 'settings', settings: { speechSec: $('#sp').value, discussSec: $('#ds').value, revealOnExile: $('#roe').checked, timerOn: $('#tOn').checked }, hostPlays: $('#hp').checked });
 document.addEventListener('change', e => {
+  if (['tOn', 'sp', 'ds', 'roe', 'hp'].includes(e.target.id)) return saveSettings();
   if (e.target.id === 'tAs') { viewAs = e.target.value === st.hostId ? null : e.target.value; openAdmin = null; return broadcast(); }
   if (e.target.id === 'tAuto') { botsAuto = e.target.checked; return broadcast(); }
 });
 document.addEventListener('submit', e => {
+  if (e.target.id === 'pmF') { e.preventDefault(); const v = $('#pmIn').value.trim(), fn = promptFn; closeModal(); if (v) fn?.(v); return; }
   if (e.target.id !== 'chatF') return;
   e.preventDefault();
   const text = chatDraft.trim();
@@ -912,18 +1034,17 @@ document.addEventListener('click', e => {
       <p class="muted small">Версия ${VERSION}</p><button class="btn warn" data-v="leave">${session.role === 'host' ? 'Закрыть комнату' : 'Выйти из комнаты'}</button>`, v => {
       if (v === 'sound') { soundOn = !soundOn; localStorage.setItem(SOUND, soundOn ? '1' : '0'); if (soundOn) signal('turn'); return toast(soundOn ? 'Звук включён' : 'Звук выключен'); }
       if (v === 'theme') { nextTheme(); return toast(`Тема: ${THEME_NAME[theme]}`); }
-      if (v === 'leave') confirmModal('Точно выйти?', 'Выйти', () => leave(true));
+      if (v === 'leave') confirmModal(session.role === 'host' ? 'Закрыть комнату? Игра закончится у всех.' : 'Выйти из комнаты?', session.role === 'host' ? 'Закрыть' : 'Выйти', () => leave(true), true);
     });
-    case 'share': {
+    case 'invite': {
       const link = b.dataset.link;
       if (navigator.share) navigator.share({ title: 'Ковчег', text: `Заходи в убежище! Код ${view.code}`, url: link }).catch(() => { });
       else navigator.clipboard?.writeText(link).then(() => toast('Ссылка скопирована'), () => toast(link));
       return;
     }
-    case 'rename': { const n = prompt('Новое имя', me().name); if (n) dispatch({ type: 'rename', name: n }); return; }
-    case 'saveSettings': dispatch({ type: 'settings', settings: { speechSec: $('#sp').value, discussSec: $('#ds').value, revealOnExile: $('#roe').checked, timerOn: $('#tOn').checked }, hostPlays: $('#hp').checked }); return toast('Сохранено');
-    case 'start': dispatch({ type: 'settings', settings: { speechSec: $('#sp').value, discussSec: $('#ds').value, revealOnExile: $('#roe').checked, timerOn: $('#tOn').checked }, hostPlays: $('#hp').checked }); tab = 'me'; return dispatch({ type: 'start' });
-    case 'kick': return confirmModal(`Удалить ${esc(P(id).name)} из комнаты?`, 'Удалить', () => dispatch({ type: 'kick', target: id }));
+    case 'rename': return promptModal('Ваше имя в игре', me().name, n => dispatch({ type: 'rename', name: n }));
+    case 'start': saveSettings(); tab = 'me'; return dispatch({ type: 'start' });
+    case 'kick': return confirmModal(`Удалить ${esc(P(id).name)} из комнаты?`, 'Удалить', () => dispatch({ type: 'kick', target: id }), true);
     case 'reveal': return confirmModal(`Раскрыть всем «${CAT_NAME[cat]}»: <b>${esc(me().cards[cat])}</b>?`, 'Раскрыть', () => dispatch({ type: 'reveal', cat }));
     case 'endTurn': return dispatch({ type: 'endTurn' });
     case 'vote': return dispatch({ type: 'vote', target: id });
@@ -940,16 +1061,16 @@ document.addEventListener('click', e => {
     case 'plToggle': openPl.has(id) ? openPl.delete(id) : openPl.add(id); return render();
     case 'plAll': { const ps = players(); const all = ps.every(p => openPl.has(p.id)); ps.forEach(p => all ? openPl.delete(p.id) : openPl.add(p.id)); return render(); }
     case 'toggleAdmin': openAdmin = openAdmin === id ? null : id; return render();
-    case 'setCard': { const t = prompt(`${CAT_NAME[cat]} для ${P(id).name}:`); if (t) dispatch({ type: 'setCard', target: id, cat, text: t }); return; }
+    case 'setCard': return promptModal(`${CAT_NAME[cat]} для ${esc(P(id).name)}`, '', t => dispatch({ type: 'setCard', target: id, cat, text: t }), 200);
     case 'reroll': case 'toggleReveal': return dispatch({ type: act, target: id, cat });
-    case 'exile': return confirmModal(`Изгнать ${esc(P(id).name)}?`, 'Изгнать', () => dispatch({ type: 'exile', target: id }));
+    case 'exile': return confirmModal(`Изгнать ${esc(P(id).name)}?`, 'Изгнать', () => dispatch({ type: 'exile', target: id }), true);
     case 'revive': case 'giveSpecial': return dispatch({ type: act, target: id });
     case 'hostPick': return dispatch({ type: 'hostPick', target: id || null });
     case 'timer': return dispatch({ type: 'timer', sec: +b.dataset.s });
     case 'timerOn': return dispatch({ type: 'settings', settings: { timerOn: view.settings.timerOn === false } });
     case 'schedule': case 'capacity': return dispatch({ type: act, delta: +b.dataset.d });
-    case 'finish': return confirmModal('Закончить игру сейчас?', 'Закончить', () => dispatch({ type: 'finish' }));
-    case 'lobby': return confirmModal('Вернуть всех в лобби? Текущая партия будет сброшена.', 'В лобби', () => { tab = 'me'; dispatch({ type: 'lobby' }); });
+    case 'finish': return confirmModal('Закончить игру сейчас?', 'Закончить', () => dispatch({ type: 'finish' }), true);
+    case 'lobby': return confirmModal('Вернуть всех в лобби? Текущая партия будет сброшена.', 'В лобби', () => { tab = 'me'; dispatch({ type: 'lobby' }); }, true);
     default: return dispatch({ type: act });
   }
 });
@@ -968,13 +1089,19 @@ let tourStep = -1;
 function showTour(i) {
   tourStep = i;
   let el = $('#tour');
-  if (i < 0 || i >= TOUR.length) { el?.remove(); localStorage.setItem(TOUR_KEY, '1'); return; }
-  if (!el) { el = document.createElement('div'); el.id = 'tour'; document.body.append(el); }
+  if (i < 0 || i >= TOUR.length) {
+    localStorage.setItem(TOUR_KEY, '1');
+    if (!el || calm.matches) return el?.remove();
+    return el.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(1.03)' }], { duration: 260, easing: 'ease-in', fill: 'forwards' }).finished.then(() => el.remove(), () => { });
+  }
+  const fresh = !el;
+  if (fresh) { el = document.createElement('div'); el.id = 'tour'; document.body.append(el); }
   const [ic, t, x] = TOUR[i];
-  el.innerHTML = `<div class="tour"><div class="tico">${ic}</div><h2>${t}</h2><p>${x}</p>
+  morph(el, `<div class="tour"><div class="tslide" data-k="s${i}" data-in="${fresh ? '' : 'right'}"><div class="tico">${ic}</div><h2>${t}</h2><p>${x}</p></div>
     <div class="tdots">${TOUR.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
     <button class="btn" data-act="tourNext">${i === TOUR.length - 1 ? 'Понятно, играем' : 'Далее'}</button>
-    ${i < TOUR.length - 1 ? '<button class="link" data-act="tourSkip">Пропустить</button>' : ''}</div>`;
+    <button class="link${i < TOUR.length - 1 ? '' : ' gone'}" data-act="tourSkip">Пропустить</button></div>`);
+  if (fresh) fx(el, 'fade', 0, 300);
 }
 
 (function boot() {
