@@ -313,16 +313,85 @@ const SIG = {
   turn: { notes: [[660, .12], [880, .2]], vib: [200, 80, 200], text: 'Ваш ход' },
   vote: { notes: [[523, .15], [523, .15], [784, .25]], vib: [300], text: 'Голосование началось' },
   hurry: { notes: [[988, .08], [988, .08]], vib: [80, 60, 80], text: 'Осталось 10 секунд' },
+  event: { notes: [[740, .07]], vib: [40] },
 };
 function signal(k) { const s = SIG[k]; beep(s.notes); if (soundOn) navigator.vibrate?.(s.vib); window.__signals?.push(k); }
 const myTurnIn = x => (x.stage === 'reveal' || x.stage === 'justify') && x.order[x.speaker] === x.me;
+const plural = (n, a, b, c) => { const x = n % 100, y = n % 10; return x >= 11 && x <= 14 ? c : y === 1 ? a : y >= 2 && y <= 4 ? b : c; };
+const TOAST_MAX = 4;
+// каждое событие партии — всплывающим сообщением; свои действия не дублируем
 function notify(prev, v) {
   // начало партии и финал — на главную вкладку
   if (prev && v && prev.phase !== v.phase && v.phase !== 'lobby') { tab = v.players.find(p => p.id === v.me)?.spectator ? 'players' : 'me'; window.scrollTo(0, 0); }
-  if (!prev || !v || v.phase !== 'game') return;
-  const before = prev.phase === 'game' && myTurnIn(prev) && prev.speaker === v.speaker && prev.round === v.round && prev.stage === v.stage;
-  if (myTurnIn(v) && !before) { signal('turn'); toast(SIG.turn.text); }
-  else if (v.stage === 'vote' && prev.stage !== 'vote') { signal('vote'); toast(SIG.vote.text); }
+  if (!prev || !v || prev.code !== v.code) return;
+  const feed = tab === 'log' && v.phase !== 'lobby'; // журнал перед глазами — его строки не повторяем
+  const out = [...(feed ? [] : logNews(prev, v)), ...stateNews(prev, v)].map(t => [t]);
+  let sig = out.length ? 'event' : null;
+  if (v.phase === 'game') {
+    const before = prev.phase === 'game' && myTurnIn(prev) && prev.speaker === v.speaker && prev.round === v.round && prev.stage === v.stage;
+    if (myTurnIn(v) && !before) { sig = 'turn'; out.push([SIG.turn.text, true]); }
+    else if (v.stage === 'vote' && prev.stage !== 'vote') {
+      sig = 'vote';
+      const i = out.findIndex(([t]) => /^(Началось голосование|Переголосование)/.test(t));
+      if (i >= 0) out[i][1] = true; else out.push([SIG.vote.text, true]);
+    }
+  }
+  if (!sig) return;
+  signal(sig);
+  const more = out.length - TOAST_MAX;
+  if (more > 0) toast(`Ещё ${more} ${plural(more, 'событие', 'события', 'событий')} — в журнале`);
+  for (const [t, hi] of out.slice(-TOAST_MAX)) toast(t, hi);
+}
+const lkey = l => `${l.t}|${l.from || ''}|${l.text}`;
+function logNews(prev, v) {
+  const seen = new Set(prev.log.map(lkey)), me = v.players.find(p => p.id === v.me), host = v.me === v.hostId;
+  return v.log.filter(l => !seen.has(lkey(l))).flatMap(l => {
+    if (l.from) return l.from === v.me ? [] : [`💬 ${v.players.find(p => p.id === l.from)?.name ?? '?'}: ${l.text}`];
+    if (me && (l.text.startsWith(me.name + ' раскрывает ') || l.text.startsWith(me.name + ' применяет '))) return [];
+    if (host && l.text.startsWith('Ведущий ')) return [];
+    if (v.phase === 'final' && (narr || tab === homeTab())) return []; // летопись и так перед глазами
+    return [l.text];
+  });
+}
+// то, чего нет в журнале: состав и связь, пауза, настройки, очередь, голоса, таймер
+function stateNews(prev, v) {
+  const out = [], host = v.me === v.hostId, name = id => v.players.find(p => p.id === id)?.name ?? '?';
+  for (const p of v.players) {
+    if (p.id === v.me) continue;
+    const o = prev.players.find(x => x.id === p.id);
+    if (!o) { if (v.phase === 'lobby') out.push(`👋 ${p.name} заходит в комнату`); continue; }
+    if (o.name !== p.name) out.push(`${o.name} теперь ${p.name}`);
+    if (o.online !== p.online && o.isHost === p.isHost) out.push(p.online ? `📶 ${p.name} снова в сети` : `📵 ${p.name} не в сети`);
+  }
+  if (!host) for (const o of prev.players) if (o.id !== v.me && !v.players.some(p => p.id === o.id)) out.push(`${o.name} удалён из комнаты`);
+  if (!host && prev.paused !== v.paused) out.push(v.paused ? '⏸ Пауза: ведущий свернул игру' : '▶ Игра продолжается');
+  if (v.phase === 'lobby' && prev.phase !== 'lobby') out.push('Новая партия: ждём, когда ведущий начнёт');
+  const a = prev.settings || {}, b = v.settings || {}, tOn = s => s.timerOn !== false;
+  if (!host) {
+    if (a.pack !== b.pack && PACKS[b.pack]) out.push(`Набор карт: ${PACKS[b.pack].name}`);
+    if (a.rules !== b.rules && RULES[b.rules]) out.push(`Правила: ${RULES[b.rules].name}`);
+    if (tOn(a) !== tOn(b)) out.push(tOn(b) ? '⏱ Таймер включён' : 'Таймер выключен');
+    if (a.speechSec !== b.speechSec) out.push(`Время речи: ${b.speechSec} с`);
+    if (a.discussSec !== b.discussSec) out.push(`Время обсуждения: ${b.discussSec} с`);
+    if (!!a.revealOnExile !== !!b.revealOnExile) out.push(b.revealOnExile ? 'Карты изгнанных раскрываются' : 'Карты изгнанных остаются скрытыми');
+    if (prev.hostPlays !== v.hostPlays) out.push(v.hostPlays ? 'Ведущий играет вместе со всеми' : 'Ведущий только ведёт');
+  }
+  if (prev.phase !== 'game' || v.phase !== 'game') return out;
+  const moved = prev.round !== v.round || prev.stage !== v.stage || prev.speaker !== v.speaker, sp = v.order[v.speaker];
+  if (moved && sp && sp !== v.me) {
+    if (v.stage === 'reveal') out.push(`🎤 Говорит: ${name(sp)}`);
+    else if (v.stage === 'justify') out.push(`Оправдывается: ${name(sp)}`);
+  }
+  if (prev.stage !== v.stage && v.stage === 'discuss') out.push('🗣 Общее обсуждение');
+  if (prev.stage !== v.stage && v.stage === 'roundEnd') out.push(`Раунд ${v.round} завершён`);
+  if (prev.vote && v.vote && prev.stage === 'vote' && v.stage === 'vote') {
+    const was = new Set(prev.vote.voted), fresh = v.vote.voted.filter(id => !was.has(id) && id !== v.me);
+    if (fresh.length) out.push(`🗳 Голос отдан: ${fresh.map(name).join(', ')}`);
+  }
+  if (!host && !moved && tOn(a) === tOn(b) && !prev.paused && !v.paused && v.timerEnd && v.timerEnd !== prev.timerEnd) out.push(`⏱ Таймер: ${Math.round((v.timerEnd - v.now) / 1000)} с`);
+  const k = v.round - 1;
+  if (!host && !moved && v.schedule && prev.schedule && v.schedule[k] !== prev.schedule[k]) out.push(`Изгоняем в этом раунде: ${v.schedule[k]}`);
+  return out;
 }
 let hurried = '';
 function checkHurry() {
@@ -353,10 +422,14 @@ window.addEventListener('online', () => net?.wake?.());
 window.addEventListener('beforeunload', e => { if (session?.role === 'host' && net && view && view.phase === 'game' && !st?.test) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- UI-утилиты ----------
-let toastT;
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2800);
+// сообщения стопкой: новое снизу, лишние старые убираются сразу
+function toast(msg, hi) {
+  const box = $('#toast'), el = document.createElement('div');
+  el.className = hi ? 'tst hi' : 'tst'; el.textContent = msg;
+  box.append(el);
+  while (box.children.length > TOAST_MAX + 1) box.firstChild.remove();
+  void el.offsetWidth; el.classList.add('show');
+  setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 400); }, Math.min(6500, 2600 + msg.length * 35));
 }
 // нижний лист: выезжает снизу, закрывается свайпом-анимацией вниз
 let sheetAnims = [], promptFn = null;
