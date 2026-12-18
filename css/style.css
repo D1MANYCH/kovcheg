@@ -325,6 +325,42 @@ nav.tabs button.on span{font-weight:700}
 nav.tabs .badge{position:absolute;top:3px;left:calc(50% + 8px);background:var(--bad);color:#fff;font-style:normal;font-size:11px;font-weight:700;min-width:18px;height:18px;line-height:18px;border-radius:9px;padding:0 5px;box-shadow:0 0 0 2px var(--panel)}
 nav.tabs .badge.dot{min-width:0;width:11px;height:11px;padding:0;top:5px;left:calc(50% + 12px);background:var(--sc);animation:ring 1.8s ease-out infinite}
 
+/* ---------- телефон: карты кандидатов, док с чатом, шторки ---------- */
+.mini{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.mini span{font-size:12.5px;line-height:1.3;padding:3px 8px;border-radius:9px;background:color-mix(in srgb,var(--cc) 13%,var(--panel));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cc) 30%,transparent)}
+.mini i{font-style:normal;font-weight:600;color:var(--cc);margin-right:5px}
+.bk{display:flex;align-items:center;gap:8px;width:100%;margin:-2px 0 8px;padding:5px 10px;border:0;border-radius:10px;background:color-mix(in srgb,var(--panel) 70%,transparent);box-shadow:inset 0 0 0 1px var(--line);color:var(--text);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.bk span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.bk b{flex:none;color:var(--acc)}.bk b::after{content:" ›"}
+.bk:active{filter:brightness(.95)}
+.cap.fold{cursor:pointer;user-select:none;padding:6px 0}
+.cap.fold .chev{margin:0 6px 4px 10px}.cap.fold.open .chev{margin-bottom:-2px}
+nav.dock{position:fixed;bottom:0;left:0;right:0;z-index:6;display:flex;gap:8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:var(--bar);-webkit-backdrop-filter:saturate(1.8) blur(18px);backdrop-filter:saturate(1.8) blur(18px);box-shadow:0 -1px 0 var(--line)}
+nav.dock button{position:relative;display:flex;align-items:center;gap:8px;border:0;font:inherit;color:var(--text);cursor:pointer;min-height:46px;border-radius:23px;transition:transform .2s var(--ease),background-color .25s}
+nav.dock button:active{transform:scale(.97)}
+nav.dock svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.dk-chat{flex:1;min-width:0;padding:0 14px;background:var(--input);box-shadow:inset 0 0 0 1px var(--line);text-align:left;font-size:14px}
+.dk-chat svg{stroke:var(--acc)}
+.dk-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-host{flex:none;padding:0 14px;background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line);font-size:14px;font-weight:600}
+.dk-host.on{background:var(--acc2);color:var(--acc);box-shadow:inset 0 0 0 1.5px var(--acc)}
+nav.dock .badge{flex:none;position:static;background:var(--bad);color:#fff;font-style:normal;font-size:11px;font-weight:700;min-width:18px;height:18px;line-height:18px;border-radius:9px;padding:0 5px;text-align:center}
+nav.dock .badge.dot{position:absolute;top:2px;right:4px;min-width:0;width:11px;height:11px;padding:0;background:var(--sc);animation:ring 1.8s ease-out infinite}
+body:has(nav.dock){padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+body:has(.drawer){overflow:hidden}
+.drawer{position:fixed;inset:0;z-index:9;background:#0007;display:flex;align-items:flex-end;animation:fadeIn .22s ease-out}
+.dr-in{display:flex;flex-direction:column;width:100%;max-height:88dvh;background:var(--bg);border-radius:22px 22px 0 0;box-shadow:0 -10px 40px -10px #0006;animation:drUp .34s var(--ease)}
+.dr-in.chat{height:88dvh}
+.dr-h{display:flex;align-items:center;gap:10px;padding:12px 10px 10px 18px;font-size:17px;background:var(--panel);border-radius:22px 22px 0 0;box-shadow:0 1px 0 var(--line)}
+.dr-h b{flex:1}
+.dr-h .x{width:36px;height:36px;border:0;border-radius:50%;background:var(--panel2);color:var(--muted);font-size:16px;cursor:pointer}
+.dr-b{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 10px calc(12px + env(safe-area-inset-bottom))}
+.dr-in.chat .dr-b{display:flex;flex-direction:column;overflow:hidden;padding:0}
+.dr-in.chat .feed{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:10px 12px}
+.dr-in.chat .composer{position:static;background:var(--panel);margin:0;padding:8px 12px calc(10px + env(safe-area-inset-bottom));box-shadow:0 -1px 0 var(--line)}
+.dr-in.chat .composer input{background:var(--input)}
+@keyframes drUp{from{transform:translateY(100%)}}
+
 /* ---------- нижний лист и тост ---------- */
 #modal{position:fixed;inset:0;background:#0007;display:none;align-items:flex-end;justify-content:center;z-index:10}
 #modal.show{display:flex}
