@@ -19,6 +19,8 @@ const hint = (cat, t) => { const i = cardInfo(cat, t); return i?.hint ? `<div cl
 // data-k — ключ узла (другой ключ = новый узел), data-in — анимация появления,
 // data-pulse — анимация (data-fx, по умолчанию bump), когда значение меняется
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const wide = matchMedia('(min-width: 1200px)'); // ПК: журнал всегда справа
+wide.addEventListener('change', () => { if (view) render(); });
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
 const FX = {
   up: [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
@@ -80,7 +82,7 @@ function patch(o, nw, run) {
 }
 const SKEY = 'kovcheg-session';
 const HKEY = 'kovcheg-host-state';
-const VERSION = '21';
+const VERSION = '22';
 const qs = new URLSearchParams(location.search);
 const store = qs.has('local') ? sessionStorage : localStorage; // ?local — тест во вкладках одного браузера
 
@@ -442,6 +444,7 @@ function render() {
   root.dataset.stage = !view || !net ? '' : view.phase === 'final' ? 'final' : view.phase === 'game' ? view.stage || '' : 'lobby';
   const doc = document.scrollingElement || document.documentElement;
   const atBottom = doc.scrollHeight - doc.scrollTop - innerHeight < 80;
+  const sf = $('.side .feed'), sideBottom = sf && sf.scrollHeight - sf.scrollTop - sf.clientHeight < 80;
   morph(root, !net ? homeScreen()
     : !view ? header() + waitScreen()
     : header() + testBar() + alertBar() + (view.phase === 'lobby' ? lobbyScreen() : gameScreen()));
@@ -449,6 +452,8 @@ function render() {
     window.scrollTo({ top: doc.scrollHeight, behavior: logJump || calm.matches ? 'auto' : 'smooth' });
     logJump = false;
   }
+  const nf = $('.side .feed');
+  if (nf && (!sf || sideBottom || logJump)) { nf.scrollTo({ top: nf.scrollHeight, behavior: sf && !logJump && !calm.matches ? 'smooth' : 'auto' }); logJump = false; }
 }
 setInterval(() => { if (net && (!view || status === 'hostlost')) render(); }, 2000); // диагностика, пока ждём ведущего
 
@@ -507,10 +512,10 @@ function homeScreen() {
   const saved = session?.code;
   const room = normCode(qs.get('room'));
   const canResume = saved && (session.role === 'client' || store.getItem(HKEY));
-  return `<div class="home" data-k="home">
+  return `<div class="home" data-k="home"><div class="hcol">
     <div class="hero"><img src="icon.svg" alt="" width="88" height="88"><h1>Ковчег</h1>
       <p class="muted">Катастрофа уже случилась. Мест в убежище — на половину из вас.</p></div>
-    ${HOWTO}
+    ${HOWTO}</div><div class="hcol">
     ${cryptoOk() ? '' : '<div class="note">Браузер не поддерживает шифрование связи. Откройте игру по адресу https:// в Chrome, Safari или Firefox последней версии.</div>'}
     <div class="group"><label class="fld"><span>Ваше имя</span><input id="name" maxlength="20" value="${esc(session?.name || '')}" placeholder="Как вас называть в игре"></label></div>
     ${canResume ? `<button class="btn resume" data-act="resume">↩ Вернуться в комнату ${esc(saved)}</button>` : ''}
@@ -522,7 +527,7 @@ function homeScreen() {
       <label class="row small muted"><input type="checkbox" id="spect"> Только веду игру, без своих карт</label></div>
     <button class="btn ghost" data-act="tour">📖 Как играть — 1 минута</button>
     <p class="foot small"><button class="lnk" data-act="test">Тестовый режим</button> · <button class="lnk" data-act="theme">Тема: ${THEME_NAME[theme]}</button> · <span class="muted">версия ${VERSION}</span></p>
-  </div>`;
+  </div></div>`;
 }
 
 function qrSvg(text) {
@@ -539,7 +544,7 @@ function lobbyScreen() {
   const n = players().length;
   const pk = PACKS[view.settings.pack] ? view.settings.pack : 'classic';
   const h = isHost(), short = MIN_PLAYERS - n;
-  return `<main class="${h ? 'has-cta' : ''}" data-k="lobby" data-in="up">
+  return `<main class="lobby${h ? ' has-cta' : ''}" data-k="lobby" data-in="up"><div class="lcol">
     <div class="group center invite">
       <div class="muted small">Код комнаты</div><div class="bigcode">${esc(view.code)}</div>
       <div class="qr">${qrSvg(link)}</div><div class="muted small">Наведите камеру телефона</div>
@@ -548,8 +553,8 @@ function lobbyScreen() {
     <div class="cap">Игроки · <span data-pulse="${n}">${n}</span><button class="link" data-act="rename">Сменить имя</button></div>
     <ul class="chats group">${ps.map(p => `<li data-k="p-${p.id}" data-in="left">${ava(p.name, p.id, p.online ? 'live' : '')}<div class="ci"><div class="cn"><b>${esc(p.name)}</b>${tags(p)}</div>
       <div class="cs ${p.online ? 'on' : ''}">${p.online ? 'в сети' : 'не в сети'}</div></div>
-      ${h && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul>
-    <div class="cap">Правила</div>
+      ${h && !p.isHost ? `<button class="x" data-act="kick" data-id="${p.id}" aria-label="Удалить">✕</button>` : ''}</li>`).join('')}</ul></div>
+    <div class="lcol"><div class="cap">Правила</div>
     <div class="group packs">${isHost() ? Object.entries(RULES).map(([k, r]) => `<button class="pk${rulesOf(view) === k ? ' on' : ''}" data-act="rules" data-v="${k}"><b>${r.name}</b><span class="small muted">${r.desc}</span></button>`).join('')
       : `<div class="pk on"><b>${RULES[rulesOf(view)].name}</b><span class="small muted">${RULES[rulesOf(view)].desc}</span></div>`}</div>
     <div class="cap">Набор карт</div>
@@ -564,7 +569,7 @@ function lobbyScreen() {
       <label class="row"><input type="checkbox" id="hp" ${view.hostPlays ? 'checked' : ''}> Ведущий тоже играет</label>
       <p class="muted small">Изменения сохраняются сразу. Рекомендуется 4–16 игроков, в 1-м раунде знакомимся — голосования нет.</p>
       ${n >= MIN_PLAYERS ? scheduleTable(n) : ''}
-    </div>` : `<div class="wait"><i class="spin"></i><b>Ждём, пока ведущий начнёт игру</b></div><div class="cap">Как пройдёт игра</div><div class="group">${HOWTO}</div>`}
+    </div>` : `<div class="wait"><i class="spin"></i><b>Ждём, пока ведущий начнёт игру</b></div><div class="cap">Как пройдёт игра</div><div class="group">${HOWTO}</div>`}</div>
   </main>
   ${h ? `<div class="cta" data-in="up"><button class="btn" data-act="start" ${short > 0 ? 'disabled' : ''}>${short > 0 ? `Нужен ещё ${short} ${short === 1 ? 'игрок' : 'игрока'}` : `▶ Начать игру · ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'игрок' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'игрока' : 'игроков'}`}</button></div>` : ''}`;
 }
@@ -836,11 +841,13 @@ function gameScreen() {
   if (isHost()) tabs.push(['host', 'Ведущий']);
   if (me().spectator && tab === 'me') tab = 'players';
   if (tab === 'host' && !isHost()) tab = homeTab();
+  const side = wide.matches;
+  if (side && tab === 'log') tab = homeTab();
   const home = homeTab(), need = needOf();
   const top = tab === home ? (v.phase === 'final' ? finalPanel() : guideCard() + resultCard() + hostFlow()) : tab === 'host' ? hostFlow() : '';
   const body = { me: meTab, players: playersTab, bunker: bunkerTab, log: logTab, host: hostTab }[tab]?.() ?? '';
   const lastT = v.log.length ? v.log[v.log.length - 1].t : 0;
-  if (tab === 'log') chatSeen = Math.max(chatSeen, lastT);
+  if (tab === 'log' || side) chatSeen = Math.max(chatSeen, lastT);
   const unread = v.log.filter(l => l.from && l.from !== v.me && l.t > chatSeen).length;
   const fi = { reveal: 0, justify: 2, discuss: 1, vote: 2, hostpick: 2, roundEnd: 3 }[v.stage] ?? -1;
   const flow = v.phase === 'game' ? `<div class="flow">${['Речи', 'Обсуждение', kicksIn(v.round) ? 'Голосование' : 'Без голосования'].map((x, i) => `<span class="${i < fi ? 'done' : i === fi ? 'on' : ''}${i === 2 && !kicksIn(v.round) ? ' skip' : ''}">${x}</span>`).join('')}</div>` : '';
@@ -849,8 +856,9 @@ function gameScreen() {
       <div class="pfoot">${roundPlan()}<div class="nums"><span><b data-pulse="${v.aliveCount}">${v.aliveCount}</b>в игре</span><span><b data-pulse="${v.capacity}">${v.capacity}</b>мест</span>
       ${v.phase === 'game' ? `<span class="${kl ? 'hot' : ''}"><b data-pulse="${kl}">${kl}</b>изгнать</span>` : ''}</div></div>
     </div>${need && tab !== home ? `<button class="nudge" data-tab="${home}" data-in="down"><span class="ni">${need.ico}</span><b>${need.t}</b><span class="go">Перейти</span></button>` : ''}</div>
-    <main class="${tab === 'log' ? 'chat' : ''}" data-k="t-${tab}" data-in="up">${top}${body}</main>${narr && v.phase === 'final' && v.report ? narratorScreen() : ''}
-    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge" data-pulse="${unread}">${unread > 9 ? '9+' : unread}</i>` : ''}${k === home && need && tab !== home ? '<i class="badge dot" data-in="pop"></i>' : ''}</button>`).join('')}</nav>`;
+    <main class="t-${tab}${tab === 'log' ? ' chat' : ''}" data-k="t-${tab}" data-in="up">${top}${body}</main>${narr && v.phase === 'final' && v.report ? narratorScreen() : ''}
+    ${side ? `<aside class="side" data-k="side"><div class="side-h">${svg('log')}<b>Журнал</b></div>${logTab()}</aside>` : ''}
+    <nav class="tabs">${tabs.filter(([k]) => !(k === 'me' && me().spectator) && !(k === 'log' && side)).map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${svg(k)}<span>${n}</span>${k === 'log' && unread ? `<i class="badge" data-pulse="${unread}">${unread > 9 ? '9+' : unread}</i>` : ''}${k === home && need && tab !== home ? '<i class="badge dot" data-in="pop"></i>' : ''}</button>`).join('')}</nav>`;
 }
 
 function meTab() {
@@ -863,7 +871,7 @@ function meTab() {
   return `${status}${fl.length ? `<div class="card small flags" data-in="pop">В этом раунде: ${fl.join(', ')}</div>` : ''}
     <div class="cap">Ваши карты <span class="cnum">открыто ${opened} из ${CATS.length}</span></div>
     <p class="muted small intro">Карты видите только вы. В свой ход раскрываете их — тогда их увидят все.</p>
-    <ul class="cards group">${CATS.map(c => `<li class="c-${c.key} ${m.revealed[c.key] ? 'open' : ''}" data-pulse="${m.revealed[c.key] ? 1 : 0}" data-fx="flip">
+    <ul class="cards group mycards">${CATS.map(c => `<li class="c-${c.key} ${m.revealed[c.key] ? 'open' : ''}" data-pulse="${m.revealed[c.key] ? 1 : 0}" data-fx="flip">
       <div class="cat">${c.name}</div><div class="val">${esc(m.cards[c.key])}${hint(c.key, m.cards[c.key])}</div>
       ${m.revealed[c.key] ? '<span class="tag ok">👁 открыта</span>' : (can(c.key) ? `<button class="btn sm" data-act="reveal" data-cat="${c.key}" data-in="pop">Раскрыть</button>` : '<span class="tag dim">🔒 скрыта</span>')}
     </li>`).join('')}</ul>
@@ -878,7 +886,7 @@ function playersTab() {
   const allOpen = ps.every(p => openPl.has(p.id));
   return `<div class="legend small"><span><span class="lk on"></span>раскрыто всем</span><span><span class="lk"></span>скрыто</span>
       <button class="link" data-act="plAll">${allOpen ? 'Свернуть всех' : 'Развернуть всех'}</button></div>
-    <ul class="chats group">${ps.map(p => {
+    <ul class="chats group plist">${ps.map(p => {
     const n = CATS.filter(c => p.revealed[c.key]).length, open = openPl.has(p.id);
     const prof = p.revealed.prof ? p.cards.prof : null;
     return `<li class="${p.alive ? '' : 'dead'} pli${open ? ' open' : ''}" data-k="${p.id}">${ava(p.name, p.id, p.alive && p.online ? 'live' : '')}<div class="ci">
